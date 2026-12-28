@@ -17,6 +17,8 @@
     "version": "3.12.0",
     "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
   },
+  "cub": "bundled with CUDA 12.8",
+  "openmp": "MSVC /openmp (vcomp140)",
   "cuda": "12.8.61",
   "msvc": "14.39.33519",
   "cmake": "3.29.0"

@@ -4,9 +4,9 @@ Measure inspection, sequential decoding, projection and writes separately with a
 
 | Native to trained scene | Input | Time | Quality |
 |---|---|---|---|
-| Spirula Vulkan 2026.12.15 | user ran a small clip | unavailable | unavailable |
+| Spirula Vulkan 2026.12.15 | 8 s staged rig | [timings](native.md) | [evaluation](native.md) |
 | Aertak 0.5.40 | size unsupported in reviewed adapter | unavailable | unavailable |
-| Splatter360 | inspection milestone | unavailable | unavailable |
+| Splatter360 | 8 s MAX2 | 49.54 s end to end | 21.95 dB masked PSNR |
 
 Future comparisons require the same translated 10–15 s, 60 s and 5 min sections, identical timestamp holdouts, aligned poses, matched resolution, reported conversions and independent visual checks. Compare PSNR/SSIM, seams, floaters, scene coverage, time to matched quality and peak resources. Record cold and warm measurements separately. Flag regressions above ten percent.
 

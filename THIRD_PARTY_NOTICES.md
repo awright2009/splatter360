@@ -8,3 +8,7 @@ The optional [COLMAP 4.2.1 release](https://github.com/colmap/colmap/releases/ta
 ## Optional reference trainer
 
 [Spirula Studio](https://github.com/harry7557558/spirula-studio) runs as a separate executable acquired by the operator. See its GPLv3 license and component-specific LICENSES. No Spirula executable, source, weights or assets are distributed here.
+
+## Native training
+
+CUDA builds use the toolkit's CUB scan and radix sort primitives under the licenses included in NVIDIA CCCL. CPU parallelism uses the compiler OpenMP runtime. No third-party training kernels, model weights or research rasterizer source were copied. Optional development-only comparison tooling uses NumPy and OpenCV.

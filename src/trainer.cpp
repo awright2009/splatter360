@@ -8,7 +8,7 @@
 #include <windows.h>
 #endif
 namespace s360 {
-namespace {
+
 constexpr char digest[] =
     "34c0c75a9d7567f5da3f59e354f05c3b358d8b3c04b13d6bb128a3f7f0ffdd0b";
 void ensure(bool ok, const std::string &why) {
@@ -102,20 +102,21 @@ void publish(const fs::path &source, const Options &o) {
     throw;
   }
 }
-} // namespace
 void checkTrainer(const Options &o) {
-  if (o.device == "cpu")
-    throw Failure(7, "Reference training requires a Vulkan GPU. CPU SfM "
-                     "remains available separately.");
-  if (!fs::is_regular_file(o.trainer) || fingerprint(o.trainer) != digest)
-    throw Failure(
-        7, "Expected verified Spirula 2026.12.15 Windows Vulkan executable");
+  if (!o.native) {
+    if (o.device == "cpu")
+      throw Failure(7, "Reference training requires a Vulkan GPU. CPU SfM "
+                       "remains available separately.");
+    if (!fs::is_regular_file(o.trainer) || fingerprint(o.trainer) != digest)
+      throw Failure(
+          7, "Expected verified Spirula 2026.12.15 Windows Vulkan executable");
+  }
   if (o.output.extension() != ".ply" || fs::is_symlink(o.output) ||
       (fs::exists(o.output) &&
        (!o.overwrite || !fs::is_regular_file(o.output) ||
         fs::equivalent(o.output, o.input) ||
-        fs::equivalent(o.output, o.trainer) ||
-        fs::equivalent(o.output, o.colmap))))
+        (!o.native && fs::equivalent(o.output, o.trainer)) ||
+        (!o.fromRig && fs::equivalent(o.output, o.colmap)))))
     throw Failure(2, "Choose an unused .ply file or specify --overwrite");
   auto partial = o.output;
   partial += ".partial";

@@ -1,6 +1,14 @@
-# Splatter360 0.4.0 • Windows development build
+# Splatter360 0.5.0 • Windows development build
 
 Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. Milestone 4 adds [reference Gaussian training](docs/milestone4.md) and verified binary PLY export with a separately installed trainer.
+
+[Milestone 5](docs/native.md) adds offline native CUDA and OpenMP CPU training, resumable checkpoints and SH3 PLY export. Use a fresh output name on each run. For the packaged Windows build, extract colmap421.zip to colmap421 first.
+
+~~~powershell
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o street.ply --trainer native --device cuda --colmap .\colmap421\bin\colmap.exe --duration 8 --fps 2 --view-size 768
+~~~
+
+Use --device cpu for native CPU training. A configured SPLATTER360_TRAINER selects the external reference unless overridden by --trainer native. A staged --from-rig run defaults to native. Building requires C++ OpenMP support and the Windows programs require the Visual C++ x64 runtime with VCOMP140.
 
 ## Quick start
 

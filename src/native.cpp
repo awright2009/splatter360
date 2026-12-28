@@ -1,0 +1,456 @@
+#include "splatter360/trainer.hpp"
+#include "splatter360/gaussian.hpp"
+#include "splatter360/dataset.hpp"
+#include "splatter360/ply.hpp"
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <map>
+#include <numeric>
+#include <random>
+#include <set>
+#include <cstring>
+extern "C" {
+#include <libavutil/crc.h>
+}
+#ifdef _WIN32
+#include <windows.h>
+#endif
+namespace s360 {
+namespace {
+using namespace gs;
+void require(bool ok, const char *msg) {
+  if (!ok)
+    throw Failure(6, msg);
+}
+void decode(const fs::path &path, int w, std::vector<Pixel> &data, bool mask) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  auto n = file.tellg();
+  require(n > 0 && n < 100000000, "Missing or oversized PNG");
+  struct Decoder {
+    AVCodecContext *c =
+        avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_PNG));
+    AVPacket *p = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    ~Decoder() {
+      avcodec_free_context(&c);
+      av_packet_free(&p);
+      av_frame_free(&f);
+    }
+  } d;
+  require(d.c && d.p && d.f, "Decoder allocation");
+  d.c->max_pixels = 4096 * 4096;
+  check(avcodec_open2(d.c, avcodec_find_decoder(AV_CODEC_ID_PNG), nullptr), 6,
+        "PNG open");
+  check(av_new_packet(d.p, int(n)), 6, "PNG allocation");
+  file.seekg(0);
+  require(bool(file.read((char *)d.p->data, n)), "PNG read");
+  check(avcodec_send_packet(d.c, d.p), 6, "PNG packet");
+  check(avcodec_receive_frame(d.c, d.f), 6, "PNG decode");
+  require(d.f->width == w && d.f->height == w &&
+              d.f->format == (mask ? AV_PIX_FMT_GRAY8 : AV_PIX_FMT_RGB24),
+          "Unexpected rig PNG");
+  for (int y = 0; y < w; y++) {
+    auto p = d.f->data[0] + y * d.f->linesize[0];
+    for (int x = 0; x < w; x++) {
+      auto &v = data[y * w + x];
+      if (mask)
+        v.m = p[x];
+      else
+        v = {p[3 * x], p[3 * x + 1], p[3 * x + 2], 0};
+    }
+  }
+}
+struct Scene {
+  std::vector<State> s;
+  std::vector<View> views;
+  std::vector<int> train, test;
+  V origin{};
+  float scale = 1;
+  std::string identity;
+};
+bool record(std::ifstream &in, std::string &line) {
+  while (std::getline(in, line))
+    if (!line.empty() && line[0] != '#')
+      return true;
+  return false;
+}
+float coord(const State &s, int j) { return s.p[j % 3]; }
+// Median-split KD tree stored in place. No external index survives seeding.
+using It = std::vector<State>::iterator;
+void build(It l, It r, int j = 0) {
+  if (l == r)
+    return;
+  auto mid = l + (r - l) / 2;
+  std::nth_element(l, mid, r, [j](const State &a, const State &b) {
+    return coord(a, j) < coord(b, j);
+  });
+  build(l, mid, j + 1);
+  build(mid + 1, r, j + 1);
+}
+void nearest(It l, It r, const State &q, float &best, int j = 0) {
+  if (l == r)
+    return;
+  auto mid = l + (r - l) / 2;
+  V d = triple(mid->p) - triple(q.p);
+  float dist = dot(d, d);
+  if (dist > 0)
+    best = std::min(best, dist);
+  float delta = coord(q, j) - coord(*mid, j);
+  if (delta < 0) {
+    nearest(l, mid, q, best, j + 1);
+    if (delta * delta < best)
+      nearest(mid + 1, r, q, best, j + 1);
+  } else {
+    nearest(mid + 1, r, q, best, j + 1);
+    if (delta * delta < best)
+      nearest(l, mid, q, best, j + 1);
+  }
+}
+Scene readScene(const fs::path &root, const Options &o) {
+  Scene scene;
+  auto model = root / "sparse" / "0";
+  auto &s = scene.s;
+  for (auto name : {"points3D.txt", "cameras.txt", "images.txt"})
+    scene.identity += fingerprint(model / name);
+  std::ifstream points(model / "points3D.txt"), cams(model / "cameras.txt"),
+      imgs(model / "images.txt");
+  std::string line;
+  while (record(points, line)) {
+    State a{};
+    std::istringstream in(line);
+    int64_t id;
+    require(bool(in >> id >> a.p[0] >> a.p[1] >> a.p[2]) &&
+                s.size() < size_t(o.cap),
+            "Invalid or excessive seeds");
+    for (int j = 0; j < 3; j++) {
+      int rgb;
+      require(bool(in >> rgb) && rgb >= 0 && rgb <= 255 && fabsf(a.p[j]) < 1e7,
+              "Bad seed");
+      a.p[11 + j] = (rgb / 255.f - .5f) / .282094792f;
+    }
+    a.p[6] = 1;
+    a.p[10] = float(log(o.opacity / (1 - o.opacity)));
+    s.push_back(a);
+  }
+  require(!s.empty(), "No sparse seeds");
+  std::map<int, Camera> intr;
+  int w = 0;
+  while (record(cams, line)) {
+    Camera c{};
+    std::string type;
+    int id, h;
+    float fy;
+    std::istringstream in(line);
+    require(bool(in >> id >> type >> c.w >> h >> c.f >> fy >> c.cx >> c.cy) &&
+                type == "PINHOLE" && h == c.w && h >= 16 && h <= 4096 &&
+                (!w || h == w) && fy == c.f && fy > 0,
+            "Expected uniform square pinholes");
+    w = h;
+    intr[id] = c;
+  }
+  std::vector<std::string> paths;
+  std::map<std::string, bool> split;
+  while (record(imgs, line)) {
+    int id, cam;
+    float q;
+    V v, t;
+    std::string name;
+    std::istringstream in(line);
+    require(bool(in >> id >> q >> v.x >> v.y >> v.z >> t.x >> t.y >> t.z >>
+                 cam >> name) &&
+                fabsf(q * q + dot(v, v) - 1) < .0001f,
+            "Invalid image pose");
+    auto c = intr.at(cam);
+    c.t = t;
+    for (int j = 0; j < 3; j++)
+      c.r[j] = rotate(q, v * -1, axis(j));
+    scene.origin = scene.origin - (c.r[0] * t.x + c.r[1] * t.y + c.r[2] * t.z);
+    bool eval = name.starts_with("cam") && name.substr(4, 6) == "/eval-";
+    require(name.find_first_not_of("camevltrinfpg0123456789-./") ==
+                    std::string::npos &&
+                name.find("..") == std::string::npos &&
+                name.starts_with("cam") && name.find('/') == 4 &&
+                name.rfind('/') == 4 &&
+                (eval || name.substr(4, 7) == "/train-"),
+            "Invalid staged image name");
+    auto stamp = name.substr(eval ? 10 : 11);
+    require(split.emplace(stamp, eval).first->second == eval,
+            "Timestamp leakage");
+    (eval ? scene.test : scene.train).push_back(int(paths.size()));
+    paths.push_back(name);
+    scene.views.push_back({c, {}, eval});
+    require(bool(std::getline(imgs, line)), "Missing observation line");
+  }
+  require(!scene.train.empty() && !scene.test.empty() &&
+              uint64_t(w) * w * paths.size() <= 1200000000,
+          "Missing split or image cache too large");
+  scene.origin = scene.origin * (1.f / paths.size());
+  std::vector<float> ds;
+  for (auto &a : s) {
+    auto d = triple(a.p) - scene.origin;
+    ds.push_back(dot(d, d));
+  }
+  auto mid = ds.begin() + ds.size() / 2;
+  std::nth_element(ds.begin(), mid, ds.end());
+  scene.scale = sqrtf(*mid);
+  require(scene.scale > 1e-6f && std::isfinite(scene.scale), "Bad scene scale");
+  for (auto &a : s)
+    put(a.p, (triple(a.p) - scene.origin) * (1 / scene.scale));
+  build(s.begin(), s.end());
+  for (auto &a : s) {
+    float d = .01f;
+    nearest(s.begin(), s.end(), a, d);
+    a.p[3] = a.p[4] = a.p[5] = logf(limit(sqrtf(d) * .8f, .0005f, .08f));
+  }
+  for (size_t i = 0; i < paths.size(); i++) {
+    auto &view = scene.views[i];
+    auto &c = view.cam;
+    c.t = (c.t + V{dot(c.r[0], scene.origin), dot(c.r[1], scene.origin),
+                   dot(c.r[2], scene.origin)}) *
+          (1 / scene.scale);
+    view.pixels.resize(w * w);
+    for (bool mask : {false, true}) {
+      auto path = root / (mask ? "masks" : "images") / paths[i];
+      scene.identity += fingerprint(path);
+      decode(path, w, view.pixels, mask);
+    }
+  }
+  return scene;
+}
+// Split along the largest local axis. Rank by mean screen-position
+// gradient so the capacity limit is independent of COLMAP point order.
+void refine(std::vector<State> &s, int cap) {
+  std::erase_if(s, [](auto &a) {
+    return a.p[10] < -5.3f || std::max({a.p[3], a.p[4], a.p[5]}) > -.7f;
+  });
+  require(!s.empty(), "All splats pruned");
+  int n = int(s.size()), add = std::min(cap - n, n / 5);
+  std::vector<int> order(n);
+  std::iota(order.begin(), order.end(), 0);
+  auto score = [&](int i) { return s[i].score / std::max(1.f, s[i].seen); };
+  std::partial_sort(order.begin(), order.begin() + add, order.end(),
+                    [&](int a, int b) { return score(a) > score(b); });
+  s.reserve(n + add);
+  for (int j = 0; j < add && score(order[j]) > 2e-7f; j++) {
+    auto &a = s[order[j]];
+    int dim = int(std::max_element(a.p + 3, a.p + 6) - a.p - 3);
+    float size = expf(a.p[3 + dim]);
+    bool split = size > .008f;
+    auto delta = rotate(a.p[6], triple(a.p + 7), axis(dim)) *
+                 (size * (split ? .62f : .35f));
+    State b{};
+    std::copy_n(a.p, D, b.p);
+    put(b.p, triple(a.p) + delta);
+    if (split) {
+      put(a.p, triple(a.p) - delta);
+      a.p[3 + dim] -= .43f;
+      b.p[3 + dim] -= .43f;
+      std::fill_n(a.m, D, 0.f);
+      std::fill_n(a.v, D, 0.f);
+    }
+    a.p[10] = b.p[10] = logf(sqrtf(1 + expf(a.p[10])) - 1);
+    s.push_back(b);
+  }
+  for (auto &a : s)
+    a.score = a.seen = 0;
+}
+void writePly(const Scene &scene, const Options &o) {
+  auto path = o.work / "native.ply";
+  std::ofstream out(path, std::ios::binary);
+  out << "ply\nformat binary_little_endian 1.0\nelement vertex "
+      << scene.s.size() << "\n";
+  auto field = [&](std::string name) {
+    out << "property float " << name << "\n";
+  };
+  for (auto name :
+       {"x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2"})
+    field(name);
+  for (int j = 0; j < 45; j++)
+    field("f_rest_" + std::to_string(j));
+  for (auto name : {"opacity", "scale_0", "scale_1", "scale_2", "rot_0",
+                    "rot_1", "rot_2", "rot_3"})
+    field(name);
+  out << "end_header\n";
+  for (auto &a : scene.s) {
+    float row[62]{};
+    put(row, triple(a.p) * scene.scale + scene.origin);
+    put(row + 6, triple(a.p + 11));
+    for (int j = 0; j < 3; j++) {
+      for (int k = 0; k < 15; k++)
+        row[9 + 15 * j + k] = a.p[14 + k * 3 + j];
+      row[55 + j] = a.p[3 + j] + logf(scene.scale);
+    }
+    row[54] = a.p[10];
+    std::copy_n(a.p + 6, 4, row + 58);
+    out.write((char *)row, sizeof row);
+  }
+  out.close();
+  require(bool(out), "PLY write failed");
+  std::ifstream in(path, std::ios::binary);
+  verifyPly(in, scene.s.size());
+  in.close();
+  publish(path, o);
+}
+std::string signature(const Scene &scene, const Options &o) {
+  return Json::array({"S360-5-2", scene.identity, o.iterations, o.cap,
+                      o.opacity, scene.scale, scene.origin.x, scene.origin.y,
+                      scene.origin.z})
+      .dump();
+}
+uint32_t checksum(const Scene &scene, int step) {
+  return av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), uint32_t(step),
+                reinterpret_cast<const uint8_t *>(scene.s.data()),
+                scene.s.size() * sizeof(State));
+}
+// Counter-based shuffle: the epoch and seed determine the complete permutation.
+void checkpoint(const Scene &scene, int step, const Options &o) {
+  auto name = "step-" + std::to_string(step) + ".s360";
+  auto temp = o.work / (name + ".partial");
+  std::ofstream out(temp, std::ios::binary);
+  out << signature(scene, o) << '\n' << step << " " << scene.s.size() << '\n';
+  out.write((char *)scene.s.data(), scene.s.size() * sizeof(State));
+  uint32_t crc = checksum(scene, step);
+  out.write((char *)&crc, sizeof(crc));
+  out.close();
+  require(bool(out), "Checkpoint write failed");
+  fs::rename(temp, o.work / name);
+}
+int restore(Scene &scene, const Options &o) {
+  if (o.resume.empty())
+    return 0;
+  std::ifstream in(o.resume, std::ios::binary);
+  std::string header;
+  int step, n;
+  require(std::getline(in, header) && header == signature(scene, o) &&
+              bool(in >> step >> n) && step > 0 && step <= o.iterations &&
+              n > 0 && n <= o.cap && in.get() == '\n',
+          "Incompatible checkpoint");
+  scene.s.resize(n);
+  uint32_t crc;
+  require(in.read((char *)scene.s.data(), n * sizeof(State)) &&
+              in.read((char *)&crc, sizeof(crc)) &&
+              crc == checksum(scene, step) && in.peek() == EOF,
+          "Invalid checkpoint checksum or length");
+  for (auto &a : scene.s) {
+    for (int j = 0; j < D; j++)
+      require(std::isfinite(a.p[j] + a.m[j] + a.v[j]) && a.v[j] >= 0,
+              "Bad checkpoint state");
+  }
+  return step;
+}
+Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
+  double psnr = 0;
+  Json scores = Json::array();
+  for (auto i : scene.test) {
+    std::vector<V> image;
+    e.draw(i, {int(scene.s.size()), step, bands(step), 0}, &image);
+    auto &v = scene.views[i];
+    std::vector<uint8_t> rgb(image.size() * 3);
+    double err = 0;
+    int n = 0;
+    for (size_t j = 0; j < image.size(); j++)
+      for (int h = 0; h < 3; h++) {
+        float x = channel(image[j], h);
+        require(std::isfinite(x), "Invalid render");
+        int value = int(limit(x * 255 + .5f, 0, 255));
+        rgb[3 * j + h] = uint8_t(value);
+        if (v.pixels[j].m) {
+          double d = value / 255. - channel(v.pixels[j], h);
+          err += d * d;
+          n++;
+        }
+      }
+    require(n > 0, "Empty evaluation mask");
+    double db = -10 * log10(std::max(1e-12, err / n));
+    scores.push_back(db);
+    psnr += db;
+    png(o.work / ("render-" + std::to_string(scores.size() - 1) + ".png"),
+        v.cam.w, rgb.data());
+  }
+  return {{"masked_psnr", psnr / scene.test.size()}, {"per_view", scores}};
+}
+} // namespace
+Json NativeTrainer::train(const Options &o, const Json &sfm) {
+  try {
+    auto begin = Clock::now();
+    fs::create_directories(o.work);
+    if (!o.fromRig)
+      stage(o.preview, sfm);
+    auto scene = readScene(o.fromRig ? o.input : o.preview / "input", o);
+    auto &s = scene.s;
+    int start = restore(scene, o);
+    std::unique_ptr<Engine> engine;
+#ifdef S360_CUDA
+    if (o.cuda)
+      engine = gpu(scene.views, o.cap);
+#endif
+    if (!engine)
+      engine = cpu(scene.views, o.threads);
+    engine->load(s);
+    double prep = ms(begin);
+    auto train = Clock::now();
+    double densify = 0, io = 0;
+    int last = o.stop ? std::min(o.stop, o.iterations) : o.iterations;
+    require(last >= start, "Checkpoint past requested step");
+    std::vector<int> order;
+    for (int step = start + 1; step <= last; step++) {
+      int epoch = (step - 1) / int(scene.train.size()),
+          index = (step - 1) % int(scene.train.size());
+      if (index == 0 || order.empty()) {
+        order = scene.train;
+        std::mt19937 rng(42 + epoch);
+        std::shuffle(order.begin(), order.end(), rng);
+      }
+      engine->draw(order[index],
+                   {int(s.size()), step, bands(step),
+                    .0012f * powf(.05f, float(step) / o.iterations)},
+                   nullptr);
+      if (step >= 200 && step % 150 == 50 && step <= o.iterations * .82) {
+        auto t = Clock::now();
+        engine->save(s);
+        refine(s, o.cap);
+        engine->load(s);
+        densify += ms(t);
+      }
+      if (step % 500 == 0 || step == last || cancelled) {
+        auto t = Clock::now();
+        engine->save(s);
+        checkpoint(scene, step, o);
+        io += ms(t);
+        std::cerr << "Step " << step << " splats " << s.size() << " elapsed "
+                  << ms(train) << " ms\n";
+        if (cancelled)
+          throw Failure(130, "Stopped after checkpoint");
+      }
+    }
+    Json result = {{"trainer", "native"},
+                   {"backend", o.cuda ? "cuda" : "cpu"},
+                   {"iterations", last},
+                   {"resumed_at", start},
+                   {"gaussians", s.size()},
+                   {"train_ms", ms(train)},
+                   {"setup_ms", prep},
+                   {"densify_ms", densify},
+                   {"checkpoint_ms", io},
+                   {"peak_intersections", engine->peakPairs},
+                   {"training_views", scene.train.size()},
+                   {"held_out_views", scene.test.size()},
+                   {"paused", last < o.iterations}};
+    if (o.cuda)
+      result["gpu_ms"] = engine->times;
+    if (last == o.iterations) {
+      result["evaluation"] = evaluate(*engine, scene, o, last);
+      writePly(scene, o);
+      result["bytes"] = fs::file_size(o.output);
+      result["ply_sha256"] = fingerprint(o.output);
+    }
+    result["process_ms"] = ms(begin);
+    return result;
+  } catch (const Failure &) {
+    throw;
+  } catch (const std::exception &e) {
+    throw Failure(6, e.what());
+  }
+}
+} // namespace s360

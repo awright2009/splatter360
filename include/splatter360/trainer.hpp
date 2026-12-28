@@ -5,6 +5,11 @@ struct IGaussianTrainer {
   virtual ~IGaussianTrainer() = default;
   virtual Json train(const Options &, const Json &sfm) = 0;
 };
+struct NativeTrainer final : IGaussianTrainer {
+  Json train(const Options &, const Json &) override;
+};
+int stage(const fs::path &, const Json &);
+void publish(const fs::path &, const Options &);
 struct SpirulaReference final : IGaussianTrainer {
   Json train(const Options &, const Json &) override;
 };

@@ -148,6 +148,14 @@ static Options parse(const std::vector<std::string> &args) {
       o.preview = fs::u8path(value());
     } else if (key == "--colmap")
       o.colmap = fs::u8path(value());
+    else if (key == "--from-rig")
+      o.fromRig = true;
+    else if (key == "--resume")
+      o.resume = fs::u8path(value());
+    else if (key == "--stop-after")
+      num(o.stop, 1, 1000000);
+    else if (key == "--initial-opacity")
+      num(o.opacity, .001, .95);
     else if (key == "--trainer")
       o.trainer = fs::u8path(value());
     else if (key == "--iterations")
@@ -211,15 +219,17 @@ static Options parse(const std::vector<std::string> &args) {
   if (!o.output.empty()) {
     if (o.inspect || !o.preview.empty())
       throw Failure(2, "Choose one output mode");
-    if (o.trainer.empty())
+    if (!o.fromRig && o.trainer.empty())
       if (auto p = std::getenv("SPLATTER360_TRAINER"))
         o.trainer = fs::u8path(p);
-    if (o.colmap.empty())
+    if (!o.fromRig && o.colmap.empty())
       if (auto p = std::getenv("SPLATTER360_COLMAP"))
         o.colmap = fs::u8path(p);
-    if (o.colmap.empty() || o.trainer.empty())
-      throw Failure(
-          5, "Specify --colmap EXE and --trainer EXE for reference training");
+    o.native = o.trainer.empty() || o.trainer == "native";
+    if (o.fromRig && (!o.native || !o.colmap.empty()))
+      throw Failure(2, "--from-rig uses native training");
+    if (!o.fromRig && o.colmap.empty())
+      throw Failure(5, "Specify --colmap EXE or use --from-rig");
     o.dataset = true;
     o.preview = o.work;
     if (o.preview.empty()) {
@@ -234,6 +244,10 @@ static Options parse(const std::vector<std::string> &args) {
     checkTrainer(o);
   } else if (!o.trainer.empty())
     throw Failure(2, "--trainer requires -o");
+  if (!o.resume.empty() && !o.fromRig)
+    throw Failure(2, "Resume from staged --from-rig input");
+  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop))
+    throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
   if (o.quality != "draft" && o.quality != "balanced" && o.quality != "high")
@@ -269,12 +283,14 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.4.0 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.5.0 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
-          << "splatter360 -i path (-o scene.ply --colmap EXE --trainer EXE "
+          << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
+             "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
+             "[--initial-opacity F] "
              "[--iterations N] [--max-gaussians N] | --inspect | --dataset-dir "
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
@@ -290,7 +306,7 @@ int run(const std::vector<std::string> &a) {
     auto o = parse(a);
     std::signal(SIGINT, [](int) { cancelled = true; });
     av_log_set_level(o.verbose ? AV_LOG_INFO : AV_LOG_ERROR);
-    if (!fs::is_regular_file(o.input))
+    if (o.fromRig ? !fs::is_directory(o.input) : !fs::is_regular_file(o.input))
       throw Failure(3, "Input is not a local regular file");
     Json result;
     result["settings"] = {
@@ -301,57 +317,66 @@ int run(const std::vector<std::string> &a) {
     result["hardware"] = hardware(o);
     std::cerr << "Inspecting " << utf8(o.input) << " on "
               << (o.cuda ? "CUDA-capable" : "CPU") << " build\n";
-    auto t = Clock::now();
+    if (o.fromRig) {
+      result["training"] = NativeTrainer{}.train(o, Json{});
+    } else {
+      auto t = Clock::now();
 #ifdef S360_CUDA
-    nvtxRangePushA("inspect");
+      nvtxRangePushA("inspect");
 #endif
-    auto f = openVideo(o);
-    if (!o.output.empty() && !o.duration) {
-      o.duration = f->duration / 1e6 - o.start;
-      if (o.duration <= 0)
-        throw Failure(2, "Specify a valid clip duration");
-      result["settings"]["duration_s"] = o.duration;
-    }
-    result["input"] = inspect(*f);
-    result["bytes_read_probe"] = f->pb->bytes_read;
-    result["input_bytes"] = fs::file_size(o.input);
-    result["timings_ms"]["inspect"] = ms(t);
-#ifdef S360_CUDA
-    nvtxRangePop();
-#endif
-    if (o.profile) {
-      t = Clock::now();
-      result["sha256"] = fingerprint(o.input);
-      result["timings_ms"]["hash"] = ms(t);
-    }
-    if (!o.preview.empty()) {
-      auto ids = result["input"]["video_indices"].get<std::vector<int>>();
-      std::cerr << "Sampling synchronized views...\n";
-      try {
-        result["preview"] = preview(*f, o, ids);
-      } catch (const Failure &e) {
-        if (!o.cuda || o.device != "auto" || e.code != 7 ||
-            !fs::is_empty(o.preview))
-          throw;
-        std::cerr << "GPU unavailable, retrying CPU: " << e.what() << '\n';
-        result["hardware"]["fallback"] = e.what();
-        result["hardware"]["device"] = "cpu";
-        o.cuda = false;
-        f = openVideo(o);
-        result["preview"] = preview(*f, o, ids);
+      auto f = openVideo(o);
+      if (!o.output.empty() && !o.duration) {
+        o.duration = f->duration / 1e6 - o.start;
+        if (o.duration <= 0)
+          throw Failure(2, "Specify a valid clip duration");
+        result["settings"]["duration_s"] = o.duration;
       }
-    }
-    if (o.dataset)
-      result["settings"]["sfm_size"] = o.sfm;
-    if (!o.colmap.empty()) {
-      f.reset();
-      result["sfm"] = reconstruct(o);
-      if (!o.output.empty())
-        result["training"] = SpirulaReference{}.train(o, result["sfm"]);
+      result["input"] = inspect(*f);
+      result["bytes_read_probe"] = f->pb->bytes_read;
+      result["input_bytes"] = fs::file_size(o.input);
+      result["timings_ms"]["inspect"] = ms(t);
+#ifdef S360_CUDA
+      nvtxRangePop();
+#endif
+      if (o.profile) {
+        t = Clock::now();
+        result["sha256"] = fingerprint(o.input);
+        result["timings_ms"]["hash"] = ms(t);
+      }
+      if (!o.preview.empty()) {
+        auto ids = result["input"]["video_indices"].get<std::vector<int>>();
+        std::cerr << "Sampling synchronized views...\n";
+        try {
+          result["preview"] = preview(*f, o, ids);
+        } catch (const Failure &e) {
+          if (!o.cuda || o.device != "auto" || e.code != 7 ||
+              !fs::is_empty(o.preview))
+            throw;
+          std::cerr << "GPU unavailable, retrying CPU: " << e.what() << '\n';
+          result["hardware"]["fallback"] = e.what();
+          result["hardware"]["device"] = "cpu";
+          o.cuda = false;
+          f = openVideo(o);
+          result["preview"] = preview(*f, o, ids);
+        }
+      }
+      if (o.dataset)
+        result["settings"]["sfm_size"] = o.sfm;
+      if (!o.colmap.empty()) {
+        f.reset();
+        result["sfm"] = reconstruct(o);
+        if (!o.output.empty())
+          result["training"] = o.native
+                                   ? NativeTrainer{}.train(o, result["sfm"])
+                                   : SpirulaReference{}.train(o, result["sfm"]);
+      }
     }
     result["peak_ram_bytes"] = peak();
     result["timings_ms"]["total"] = ms(begin);
-    result["event"] = "complete";
+    result["event"] =
+        result.contains("training") && result["training"].value("paused", false)
+            ? "paused"
+            : "complete";
     std::string report = result.dump(o.progress ? -1 : 2, ' ', false,
                                      Json::error_handler_t::replace);
     if (!o.work.empty()) {

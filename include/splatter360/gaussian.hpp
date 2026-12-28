@@ -61,11 +61,11 @@ struct Engine {
   virtual void save(std::vector<State> &) = 0;
   virtual void draw(int view, Params, std::vector<V> *render) = 0;
   double times[5]{};
-  uint64_t peakPairs = 0;
+  uint64_t peakPairs = 0, cacheBytes = 0, uploads = 0, uploadBytes = 0;
 };
 std::unique_ptr<Engine> cpu(const std::vector<View> &, int);
 #ifdef S360_CUDA
-std::unique_ptr<Engine> gpu(const std::vector<View> &, int);
+std::unique_ptr<Engine> gpu(const std::vector<View> &, int, int);
 #endif
 // Differentiate the SH basis with respect to the viewing direction.
 struct Jet {

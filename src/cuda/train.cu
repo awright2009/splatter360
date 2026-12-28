@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>
 #include "splatter360/gaussian.hpp"
@@ -179,21 +181,86 @@ struct GPU : Engine {
   Buffer<V> image, loss;
   Buffer<Pixel> data;
   std::vector<float> inv;
-  GPU(const std::vector<View> &v, int cap) : views(v) {
-    size_t pixels = v.front().pixels.size();
-    data.reserve(v.size() * pixels);
+  // The host owns packed RGB/mask images. Only training targets visit
+  // device memory. Reuse one pinned staging page after each completed draw.
+  struct Transfer {
+    Pixel *host = nullptr;
+    cudaStream_t stream = nullptr;
+    cudaEvent_t ready = nullptr;
+    ~Transfer() {
+      if (stream) {
+        cudaStreamSynchronize(stream);
+        cudaStreamDestroy(stream);
+      }
+      if (ready)
+        cudaEventDestroy(ready);
+      if (host)
+        cudaFreeHost(host);
+    }
+  } copy;
+  std::vector<int> slot, owner;
+  std::vector<uint64_t> age;
+  uint64_t clock = 0;
+  size_t pixels;
+  GPU(const std::vector<View> &v, int cap, int mib)
+      : views(v), slot(v.size(), -1), pixels(v.front().pixels.size()) {
+    size_t freeBytes, total;
+    ck(cudaMemGetInfo(&freeBytes, &total));
+    const size_t reserve = (size_t(1536) << 20) +
+                           size_t(cap) * (sizeof(State) + 128) +
+                           pixels * 2 * sizeof(V);
+    size_t budget = std::min(size_t(mib) << 20,
+                             freeBytes > reserve ? freeBytes - reserve : 0);
+    size_t count = 0;
+    for (auto &view : v) {
+      if (!view.eval)
+        count++;
+      int valid = 0;
+      for (auto x : view.pixels)
+        valid += bool(x.m);
+      inv.push_back(1.f / (3 * std::max(1, valid)));
+    }
+    count = std::min(count, budget / (pixels * sizeof(Pixel)));
     state.reserve(cap);
+    while (count) {
+      auto rc = cudaMalloc(&data.p, count * pixels * sizeof(Pixel));
+      if (rc == cudaSuccess)
+        break;
+      if (rc != cudaErrorMemoryAllocation)
+        ck(rc);
+      cudaGetLastError();
+      count /= 2;
+    }
+    if (!count)
+      throw std::runtime_error("Insufficient CUDA image cache for one view. "
+                               "Check --cache-mib and free VRAM.");
+    data.size = count * pixels;
+    cacheBytes = data.size * sizeof(Pixel);
+    owner.resize(count, -1);
+    age.resize(count);
+    ck(cudaStreamCreateWithFlags(&copy.stream, cudaStreamNonBlocking));
+    ck(cudaEventCreateWithFlags(&copy.ready, cudaEventDisableTiming));
+    ck(cudaMallocHost(&copy.host, pixels * sizeof(Pixel)));
     bad.reserve(1);
     ck(cudaMemset(bad.p, 0, sizeof(int)));
-    for (size_t i = 0; i < v.size(); i++) {
-      auto &p = v[i].pixels;
-      ck(cudaMemcpy(data.p + i * pixels, p.data(), pixels * sizeof(Pixel),
-                    cudaMemcpyHostToDevice));
-      int n = 0;
-      for (auto x : p)
-        n += bool(x.m);
-      inv.push_back(1.f / (3 * std::max(1, n)));
+  }
+  const Pixel *target(int idx) {
+    int &loc = slot[idx];
+    if (loc < 0) {
+      loc = int(std::min_element(age.begin(), age.end()) - age.begin());
+      if (owner[loc] >= 0)
+        slot[owner[loc]] = -1;
+      owner[loc] = idx;
+      size_t bytes = pixels * sizeof(Pixel);
+      std::memcpy(copy.host, views[idx].pixels.data(), bytes);
+      ck(cudaMemcpyAsync(data.p + loc * pixels, copy.host, bytes,
+                         cudaMemcpyHostToDevice, copy.stream));
+      ck(cudaEventRecord(copy.ready, copy.stream));
+      uploads++;
+      uploadBytes += bytes;
     }
+    age[loc] = ++clock;
+    return data.p + loc * pixels;
   }
   void load(const std::vector<State> &s) override {
     state.upload(s.data(), s.size());
@@ -223,6 +290,7 @@ struct GPU : Engine {
     image.reserve(pix);
     loss.reserve(pix);
     range.reserve(tiles * tiles);
+    auto truth = render ? nullptr : target(idx);
     events[0].mark();
     projectAll<<<blocks, 128>>>(state.p, c, a, screen.p, box.p, count.p);
     events[1].mark();
@@ -264,8 +332,9 @@ struct GPU : Engine {
       return;
     }
     events[3].mark();
-    objective<<<dim3((w + 7) / 8, (w + 7) / 8), 64>>>(
-        data.p + size_t(idx) * pix, image.p, loss.p, w, inv[idx]);
+    ck(cudaStreamWaitEvent(nullptr, copy.ready, 0));
+    objective<<<dim3((w + 7) / 8, (w + 7) / 8), 64>>>(truth, image.p, loss.p, w,
+                                                      inv[idx]);
     ck(cudaMemset(grad.p, 0, n * sizeof(Screen)));
     raster<true><<<tiles * tiles, 256>>>(screen.p, order.p, range.p, w, tiles,
                                          image.p, loss.p, grad.p);
@@ -282,7 +351,7 @@ struct GPU : Engine {
   }
 };
 } // namespace
-std::unique_ptr<Engine> gpu(const std::vector<View> &v, int cap) {
-  return std::make_unique<GPU>(v, cap);
+std::unique_ptr<Engine> gpu(const std::vector<View> &v, int cap, int mib) {
+  return std::make_unique<GPU>(v, cap, mib);
 }
 } // namespace s360::gs

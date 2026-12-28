@@ -1,5 +1,15 @@
 # Protocol
 
+[One-minute comparison](minute.md) at 9,000 steps and 200,000 splats
+
+| Engine | Median staged seconds | PSNR | SSIM |
+|---|---:|---:|---:|
+| Native CUDA | 46.106 | 19.398 | 0.60905 |
+| Spirula Vulkan | 84.143 | 20.250 | 0.61967 |
+| Aertak | Adapter incompatible | — | — |
+
+See [minute-long street reconstruction](minute.md) for the milestone 6 RTX 4090 protocol and results. The shorter benchmarks below are earlier development baselines.
+
 Measure inspection, sequential decoding, projection and writes separately with a monotonic clock. Keep input hashing separate. Run at least three repetitions and retain median and range. Report exact clip length, hardware, driver, preset, dimensions, actual decoded and output counts, byte traffic and peak memory where measured. Never treat CUDA SM busy time as NVDEC utilization. Mark cold cache only after demonstrated eviction.
 
 | Native to trained scene | Input | Time | Quality |
@@ -21,4 +31,4 @@ Windows x64, Threadripper 1950X, 32 hardware threads, RTX 4090, driver 621.01. T
 | GS020019 first 10 s CPU | 4612 | 4604–4668 | 809 |
 | GS020019 first 10 s CUDA | 2223 | 2220–2296 | 75 |
 
-Short run paired 100/100 with zero skew, producing seven timestamps. Across 49 images and 14,680,064 pixels, the maximum channel difference was 1/255. The outdoor test decoded 301 pairs including interval-end lookahead, selected 20, dropped none and downloaded 140 RGB buffers totaling 120 MiB on CUDA. Median CUDA kernel time was 15.26 ms within the 75 ms projection stage. Median time inside decoder calls was 1908 ms, making decoding the next optimization target. These are host API durations and can include waiting. No independent peak VRAM trace, cold-cache runs, 60 s or 5 min benchmarks or scene-training measurements yet. Raw records are in benchmarks/parity.json and benchmarks/outdoor.json.
+Short run paired 100/100 with zero skew, producing seven timestamps. Across 49 images and 14,680,064 pixels, the maximum channel difference was 1/255. The outdoor test decoded 301 pairs including interval-end lookahead, selected 20, dropped none and downloaded 140 RGB buffers totaling 120 MiB on CUDA. Median CUDA kernel time was 15.26 ms within the 75 ms projection stage. Median time inside decoder calls was 1908 ms, making decoding the next optimization target. These are host API durations and can include waiting. These early projection tests did not include training or device memory traces. Raw records are in benchmarks/parity.json and benchmarks/outdoor.json.

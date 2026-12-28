@@ -158,6 +158,8 @@ static Options parse(const std::vector<std::string> &args) {
       num(o.opacity, .001, .95);
     else if (key == "--trainer")
       o.trainer = fs::u8path(value());
+    else if (key == "--cache-mib")
+      num(o.cacheMiB, 1, 18432);
     else if (key == "--iterations")
       num(o.iterations, 1, 1000000);
     else if (key == "--max-gaussians")
@@ -283,7 +285,7 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.5.0 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.0 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -291,7 +293,8 @@ int run(const std::vector<std::string> &a) {
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
              "[--initial-opacity F] "
-             "[--iterations N] [--max-gaussians N] | --inspect | --dataset-dir "
+             "[--cache-mib N] [--iterations N] [--max-gaussians N] | --inspect "
+             "| --dataset-dir "
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
              "[--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
@@ -389,6 +392,40 @@ int run(const std::vector<std::string> &a) {
       file.close();
       if (!file)
         throw Failure(7, "Cannot write report");
+    }
+    if (o.profile && o.native) {
+      std::ofstream csv(o.work / "profile.csv");
+      csv << "stage,elapsed_ms\n";
+      auto write = [&](const std::string &name, const Json &j) {
+        if (j.is_number())
+          csv << name << ',' << j << '\n';
+      };
+      for (auto &[key, val] : result.at("timings_ms").items())
+        write(key, val);
+      if (result.contains("preview"))
+        write("preview", result.at("preview").at("total_ms"));
+      if (result.contains("sfm"))
+        for (auto &[key, val] : result.at("sfm").at("timings_ms").items())
+          write("sfm." + key, val);
+      auto &training = result.at("training");
+      for (auto &[key, val] : training.items())
+        if (key.ends_with("_ms"))
+          write("training." + key.substr(0, key.size() - 3), val);
+      if (training.contains("gpu_ms")) {
+        int i = 0;
+        for (std::string stage :
+             {"projection", "sort", "forward", "backward_loss", "optimizer"})
+          write("gpu." + stage, training.at("gpu_ms").at(i++));
+      }
+      csv.close();
+      if (!csv)
+        throw Failure(7, "Cannot write profile CSV");
+
+      auto &t = result.at("training");
+      std::cerr << "Native training (ms)  setup " << t.at("setup_ms")
+                << "  training " << t.at("train_ms") << "  evaluation "
+                << t.value("evaluation_ms", 0.) << "  export "
+                << t.value("export_ms", 0.) << '\n';
     }
     std::cerr << "Wall " << result["timings_ms"]["total"] << " ms, peak RAM "
               << peak() / 1048576 << " MiB\n";

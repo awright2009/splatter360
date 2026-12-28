@@ -1,0 +1,180 @@
+{
+  "gpu": "RTX 4090",
+  "driver": "621.01",
+  "os": "Windows x64",
+  "cuda": "12.8",
+  "duration_s": 60,
+  "fps": 2,
+  "view_width": 768,
+  "rig_baseline": {
+    "registered_frames": 120,
+    "registered_images": 720,
+    "candidate_pairs": 11316,
+    "points": 35179,
+    "mean_point_error_px": 0.491085527913141,
+    "timings_ms": {
+      "cloud": 652.8814,
+      "export": 8038.6522,
+      "features": 25524.686,
+      "mapping": 104002.6919,
+      "matching": 10479.4006,
+      "rig": 5236.1169
+    },
+    "mean_track_length": 4.979391114016885,
+    "geometrically_verified_pairs": 3234
+  },
+  "preview": {
+    "decoded": [
+      1800,
+      1800
+    ],
+    "selected": 120,
+    "perspective_views": 720,
+    "kernel_ms": 126.48588789533824,
+    "projection_download_bytes": 1285816320,
+    "demux_bytes": 638757303,
+    "write_ms": 4479.1993999999895,
+    "total_ms": 19995.083
+  },
+  "held_out": 90,
+  "train": 630,
+  "iterations": 9000,
+  "reference": "Spirula 2026.12.15 (3b01378)",
+  "runs": [
+    {
+      "seconds": 83.5619999999908,
+      "base_vram": 1415942144,
+      "peak_device_vram": 1673576448,
+      "peak_rss": 2126577664,
+      "psnr": 20.273058604677427,
+      "ssim": 0.6197578938144532,
+      "engine": "vulkan",
+      "count": 200000,
+      "reported_train_s": 67.0163872,
+      "ply_bytes": 49601545,
+      "disk_bytes": 204319876
+    },
+    {
+      "seconds": 47.92200000000594,
+      "base_vram": 1458278400,
+      "peak_device_vram": 3511775232,
+      "peak_rss": 2085789696,
+      "psnr": 19.436935485498132,
+      "ssim": 0.6093685878731419,
+      "engine": "cuda",
+      "count": 200000,
+      "reported_train_s": 40.7838646,
+      "gpu_ms": [
+        593.6982400049455,
+        2348.3617917001247,
+        5937.135521883145,
+        18017.679547082633,
+        4511.768288873602
+      ],
+      "setup_ms": 4073.7929,
+      "densify_ms": 4543.314,
+      "checkpoint_ms": 3797.2120999999997,
+      "evaluation_ms": 1249.9454,
+      "export_ms": 1147.6676,
+      "image_cache": {
+        "bytes": 1486356480,
+        "requested_mib": 2048,
+        "upload_bytes": 1486356480,
+        "uploads": 630
+      },
+      "peak_intersections": 1402537,
+      "ply_bytes": 49601531,
+      "disk_bytes": 2479205581
+    },
+    {
+      "seconds": 84.14251700000023,
+      "base_vram": 1416204288,
+      "peak_device_vram": 1675149312,
+      "peak_rss": 2124369920,
+      "psnr": 20.225035392943578,
+      "ssim": 0.6194761877307156,
+      "engine": "vulkan",
+      "count": 200000,
+      "reported_train_s": 67.549001,
+      "ply_bytes": 49601545,
+      "disk_bytes": 204095532
+    },
+    {
+      "seconds": 45.130242299987,
+      "base_vram": 1405849600,
+      "peak_device_vram": 3552735232,
+      "peak_rss": 2088640512,
+      "psnr": 19.39355503318897,
+      "ssim": 0.609048957004409,
+      "engine": "cuda",
+      "count": 200000,
+      "reported_train_s": 38.1659239,
+      "gpu_ms": [
+        592.3106878171675,
+        2362.5592943131924,
+        5022.682366558351,
+        16597.420104194432,
+        3942.6330602401868
+      ],
+      "setup_ms": 4036.7405,
+      "densify_ms": 4713.7825,
+      "checkpoint_ms": 3770.9655000000002,
+      "evaluation_ms": 1284.2811,
+      "export_ms": 1034.6918,
+      "image_cache": {
+        "bytes": 1486356480,
+        "requested_mib": 2048,
+        "upload_bytes": 1486356480,
+        "uploads": 630
+      },
+      "peak_intersections": 1408293,
+      "ply_bytes": 49601531,
+      "disk_bytes": 2479033665
+    },
+    {
+      "seconds": 84.92477890000737,
+      "base_vram": 1413779456,
+      "peak_device_vram": 1674756096,
+      "peak_rss": 2125451264,
+      "psnr": 20.24973896345465,
+      "ssim": 0.6196716221786503,
+      "engine": "vulkan",
+      "count": 200000,
+      "reported_train_s": 67.4599822,
+      "ply_bytes": 49601545,
+      "disk_bytes": 204395658
+    },
+    {
+      "seconds": 46.10583690000931,
+      "base_vram": 1406898176,
+      "peak_device_vram": 3558240256,
+      "peak_rss": 2087714816,
+      "psnr": 19.397799720727214,
+      "ssim": 0.6090012780798411,
+      "engine": "cuda",
+      "count": 200000,
+      "reported_train_s": 39.1230063,
+      "gpu_ms": [
+        593.7922238959,
+        2305.6464000046253,
+        5355.49993925076,
+        17302.233539883047,
+        4244.802943008952
+      ],
+      "setup_ms": 4013.643,
+      "densify_ms": 4592.1716,
+      "checkpoint_ms": 3760.4678999999996,
+      "evaluation_ms": 1279.4022,
+      "export_ms": 1052.7527,
+      "image_cache": {
+        "bytes": 1486356480,
+        "requested_mib": 2048,
+        "upload_bytes": 1486356480,
+        "uploads": 630
+      },
+      "peak_intersections": 1397998,
+      "ply_bytes": 49601531,
+      "disk_bytes": 2478803038
+    }
+  ]
+}

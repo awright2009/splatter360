@@ -2,3 +2,4 @@ build/
 out/
 *.360
 *.user
+__pycache__/

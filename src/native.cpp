@@ -67,6 +67,7 @@ struct Scene {
   std::vector<int> train, test;
   V origin{};
   float scale = 1;
+  std::vector<V> path;
   std::string identity;
 };
 bool record(std::ifstream &in, std::string &line) {
@@ -107,6 +108,24 @@ void nearest(It l, It r, const State &q, float &best, int j = 0) {
       nearest(l, mid, q, best, j + 1);
   }
 }
+// Preserve file order for checkpoint signatures and propagate exceptions
+// after leaving OpenMP. Never throw across a parallel region.
+template <class F> void parallelViews(int count, int threads, F fn) {
+  std::vector<std::exception_ptr> failures(count);
+#pragma omp parallel for num_threads(threads) schedule(dynamic)
+  for (int i = 0; i < count; i++) {
+    try {
+      if (cancelled)
+        throw Failure(130, "Cancelled");
+      fn(i);
+    } catch (...) {
+      failures[i] = std::current_exception();
+    }
+  }
+  for (auto &failure : failures)
+    if (failure)
+      std::rethrow_exception(failure);
+}
 Scene readScene(const fs::path &root, const Options &o) {
   Scene scene;
   auto model = root / "sparse" / "0";
@@ -116,6 +135,7 @@ Scene readScene(const fs::path &root, const Options &o) {
   std::ifstream points(model / "points3D.txt"), cams(model / "cameras.txt"),
       imgs(model / "images.txt");
   std::string line;
+  std::vector<int> observers;
   while (record(points, line)) {
     State a{};
     std::istringstream in(line);
@@ -131,6 +151,11 @@ Scene readScene(const fs::path &root, const Options &o) {
     }
     a.p[6] = 1;
     a.p[10] = float(log(o.opacity / (1 - o.opacity)));
+    float error;
+    int first = -1;
+    if (in >> error)
+      in >> first;
+    observers.push_back(first);
     s.push_back(a);
   }
   require(!s.empty(), "No sparse seeds");
@@ -149,6 +174,7 @@ Scene readScene(const fs::path &root, const Options &o) {
     w = h;
     intr[id] = c;
   }
+  std::map<int, V> centers;
   std::vector<std::string> paths;
   std::map<std::string, bool> split;
   while (record(imgs, line)) {
@@ -165,7 +191,8 @@ Scene readScene(const fs::path &root, const Options &o) {
     c.t = t;
     for (int j = 0; j < 3; j++)
       c.r[j] = rotate(q, v * -1, axis(j));
-    scene.origin = scene.origin - (c.r[0] * t.x + c.r[1] * t.y + c.r[2] * t.z);
+    centers[id] = (c.r[0] * t.x + c.r[1] * t.y + c.r[2] * t.z) * -1;
+    scene.origin = scene.origin + centers[id];
     bool eval = name.starts_with("cam") && name.substr(4, 6) == "/eval-";
     require(name.find_first_not_of("camevltrinfpg0123456789-./") ==
                     std::string::npos &&
@@ -194,6 +221,31 @@ Scene readScene(const fs::path &root, const Options &o) {
   auto mid = ds.begin() + ds.size() / 2;
   std::nth_element(ds.begin(), mid, ds.end());
   scene.scale = sqrtf(*mid);
+  // A long camera path inflates global scene radius even when subjects
+  // stay nearby. Bound Adam step sizes using observed point distances.
+  ds.clear();
+  for (size_t i = 0; i < s.size(); i++) {
+    auto found = centers.find(observers[i]);
+    if (found == centers.end())
+      continue;
+    V d = triple(s[i].p) - found->second;
+    ds.push_back(dot(d, d));
+  }
+  if (!ds.empty()) {
+    auto lowerQuartile = ds.begin() + ds.size() / 4;
+    std::nth_element(ds.begin(), lowerQuartile, ds.end());
+    if (scene.scale > 4 * sqrtf(*lowerQuartile) && *lowerQuartile > 1e-12f) {
+      scene.scale = sqrtf(*lowerQuartile);
+      for (auto &view : scene.views) {
+        auto &c = view.cam;
+        V origin = (c.r[0] * c.t.x + c.r[1] * c.t.y + c.r[2] * c.t.z) * -1;
+        V pos = (origin - scene.origin) * (1 / scene.scale);
+        if (scene.path.empty() ||
+            dot(pos - scene.path.back(), pos - scene.path.back()) > 1e-8f)
+          scene.path.push_back(pos);
+      }
+    }
+  }
   require(scene.scale > 1e-6f && std::isfinite(scene.scale), "Bad scene scale");
   for (auto &a : s)
     put(a.p, (triple(a.p) - scene.origin) * (1 / scene.scale));
@@ -203,7 +255,8 @@ Scene readScene(const fs::path &root, const Options &o) {
     nearest(s.begin(), s.end(), a, d);
     a.p[3] = a.p[4] = a.p[5] = logf(limit(sqrtf(d) * .8f, .0005f, .08f));
   }
-  for (size_t i = 0; i < paths.size(); i++) {
+  std::vector<std::string> hashes(paths.size());
+  parallelViews(int(paths.size()), std::min(12, o.threads), [&](int i) {
     auto &view = scene.views[i];
     auto &c = view.cam;
     c.t = (c.t + V{dot(c.r[0], scene.origin), dot(c.r[1], scene.origin),
@@ -212,11 +265,41 @@ Scene readScene(const fs::path &root, const Options &o) {
     view.pixels.resize(w * w);
     for (bool mask : {false, true}) {
       auto path = root / (mask ? "masks" : "images") / paths[i];
-      scene.identity += fingerprint(path);
+      hashes[i] += fingerprint(path);
       decode(path, w, view.pixels, mask);
     }
-  }
+  });
+  for (auto &hash : hashes)
+    scene.identity += hash;
   return scene;
+}
+// On long translations, prevent large free-floating ellipsoids from
+// occluding the sampled camera path. Work in normalized space.
+void constrain(Scene &scene, int threads) {
+  if (scene.path.empty())
+    return;
+  auto &s = scene.s;
+#pragma omp parallel for num_threads(threads)
+  for (int i = 0; i < int(s.size()); i++) {
+    auto &a = s[i];
+    V x = triple(a.p);
+    float nearest2 = 100;
+    for (auto center : scene.path) {
+      V d = x - center;
+      nearest2 = std::min(nearest2, dot(d, d));
+    }
+    if (nearest2 < .01f) {
+      a.p[10] = -10;
+      continue;
+    }
+    float maximum = logf(.12f * sqrtf(nearest2));
+    for (int k = 3; k < 6; k++)
+      if (a.p[k] > maximum) {
+        a.p[k] = maximum;
+        a.m[k] = 0;
+        a.v[k] = 0;
+      }
+  }
 }
 // Split along the largest local axis. Rank by mean screen-position
 // gradient so the capacity limit is independent of COLMAP point order.
@@ -293,7 +376,7 @@ void writePly(const Scene &scene, const Options &o) {
   publish(path, o);
 }
 std::string signature(const Scene &scene, const Options &o) {
-  return Json::array({"S360-5-2", scene.identity, o.iterations, o.cap,
+  return Json::array({"S360-6-1", scene.identity, o.iterations, o.cap,
                       o.opacity, scene.scale, scene.origin.x, scene.origin.y,
                       scene.origin.z})
       .dump();
@@ -340,34 +423,43 @@ int restore(Scene &scene, const Options &o) {
   return step;
 }
 Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
-  double psnr = 0;
-  Json scores = Json::array();
-  for (auto i : scene.test) {
-    std::vector<V> image;
-    e.draw(i, {int(scene.s.size()), step, bands(step), 0}, &image);
-    auto &v = scene.views[i];
-    std::vector<uint8_t> rgb(image.size() * 3);
-    double err = 0;
-    int n = 0;
-    for (size_t j = 0; j < image.size(); j++)
-      for (int h = 0; h < 3; h++) {
-        float x = channel(image[j], h);
-        require(std::isfinite(x), "Invalid render");
-        int value = int(limit(x * 255 + .5f, 0, 255));
-        rgb[3 * j + h] = uint8_t(value);
-        if (v.pixels[j].m) {
-          double d = value / 255. - channel(v.pixels[j], h);
-          err += d * d;
-          n++;
+  std::vector<double> scores(scene.test.size());
+  // Serialize GPU draws and bound simultaneous RGB conversions by memory.
+  int w = scene.views[0].cam.w;
+  int batch = std::clamp(int((256ull << 20) / (size_t(w) * w * 15)), 1,
+                         std::min(8, o.threads));
+  for (int base = 0; base < int(scene.test.size()); base += batch) {
+    int nBatch = std::min(batch, int(scene.test.size()) - base);
+    std::vector<std::vector<V>> images(nBatch);
+    for (int j = 0; j < nBatch; j++)
+      e.draw(scene.test[base + j], {int(scene.s.size()), step, bands(step), 0},
+             &images[j]);
+    parallelViews(nBatch, nBatch, [&](int jView) {
+      int index = base + jView;
+      auto &image = images[jView];
+      auto &v = scene.views[scene.test[index]];
+      std::vector<uint8_t> rgb(image.size() * 3);
+      double err = 0;
+      int n = 0;
+      for (size_t j = 0; j < image.size(); j++)
+        for (int h = 0; h < 3; h++) {
+          float x = channel(image[j], h);
+          require(std::isfinite(x), "Invalid render");
+          int value = int(limit(x * 255 + .5f, 0, 255));
+          rgb[3 * j + h] = uint8_t(value);
+          if (v.pixels[j].m) {
+            double d = value / 255. - channel(v.pixels[j], h);
+            err += d * d;
+            n++;
+          }
         }
-      }
-    require(n > 0, "Empty evaluation mask");
-    double db = -10 * log10(std::max(1e-12, err / n));
-    scores.push_back(db);
-    psnr += db;
-    png(o.work / ("render-" + std::to_string(scores.size() - 1) + ".png"),
-        v.cam.w, rgb.data());
+      require(n > 0, "Empty evaluation mask");
+      double db = -10 * log10(std::max(1e-12, err / n));
+      scores[index] = db;
+      png(o.work / ("render-" + std::to_string(index) + ".png"), w, rgb.data());
+    });
   }
+  double psnr = std::accumulate(scores.begin(), scores.end(), 0.);
   return {{"masked_psnr", psnr / scene.test.size()}, {"per_view", scores}};
 }
 } // namespace
@@ -383,10 +475,12 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
     std::unique_ptr<Engine> engine;
 #ifdef S360_CUDA
     if (o.cuda)
-      engine = gpu(scene.views, o.cap);
+      engine = gpu(scene.views, o.cap, o.cacheMiB);
 #endif
     if (!engine)
       engine = cpu(scene.views, o.threads);
+    if (!start)
+      constrain(scene, o.threads);
     engine->load(s);
     double prep = ms(begin);
     auto train = Clock::now();
@@ -409,6 +503,7 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       if (step >= 200 && step % 150 == 50 && step <= o.iterations * .82) {
         auto t = Clock::now();
         engine->save(s);
+        constrain(scene, o.threads);
         refine(s, o.cap);
         engine->load(s);
         densify += ms(t);
@@ -431,19 +526,30 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                    {"gaussians", s.size()},
                    {"train_ms", ms(train)},
                    {"setup_ms", prep},
+                   {"normalization_scale", scene.scale},
+                   {"protected_centers", scene.path.size()},
                    {"densify_ms", densify},
                    {"checkpoint_ms", io},
                    {"peak_intersections", engine->peakPairs},
                    {"training_views", scene.train.size()},
                    {"held_out_views", scene.test.size()},
                    {"paused", last < o.iterations}};
-    if (o.cuda)
+    if (o.cuda) {
       result["gpu_ms"] = engine->times;
+      result["image_cache"] = {{"requested_mib", o.cacheMiB},
+                               {"bytes", engine->cacheBytes},
+                               {"uploads", engine->uploads},
+                               {"upload_bytes", engine->uploadBytes}};
+    }
     if (last == o.iterations) {
+      auto evalStart = Clock::now();
       result["evaluation"] = evaluate(*engine, scene, o, last);
+      result["evaluation_ms"] = ms(evalStart);
+      auto exportStart = Clock::now();
       writePly(scene, o);
       result["bytes"] = fs::file_size(o.output);
       result["ply_sha256"] = fingerprint(o.output);
+      result["export_ms"] = ms(exportStart);
     }
     result["process_ms"] = ms(begin);
     return result;

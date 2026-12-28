@@ -142,6 +142,15 @@ Json reconstruct(const Options &o) {
                       "--FeatureMatching.max_num_matches 8192" +
                       compute("FeatureMatching"));
   fs::create_directory(root / "sparse");
+  // Reduce repeated global BA on long rigs. Preserve all pose and
+  // reprojection checks and the default final refinement count.
+  bool longRig = manifest.at("frames").size() >= 100;
+  std::string cadence = longRig
+                            ? " --Mapper.ba_global_frames_ratio 1.25 "
+                              "--Mapper.ba_global_points_ratio 1.25 "
+                              "--Mapper.ba_global_function_tolerance 0.00001 "
+                              "--Mapper.ba_local_function_tolerance 0.00001"
+                            : "";
   run("mapping",
       "mapper" + db +
           " --image_path images --output_path sparse "
@@ -149,7 +158,7 @@ Json reconstruct(const Options &o) {
           "--Mapper.ba_refine_focal_length 0 --Mapper.ba_refine_extra_params 0 "
           "--Mapper.min_model_size 3 --Mapper.ba_use_gpu 0 "
           "--Mapper.num_threads " +
-          std::to_string(o.threads));
+          std::to_string(o.threads) + cadence);
   int components = 0;
   for (auto &p : fs::directory_iterator(root / "sparse"))
     if (p.is_directory())
@@ -165,6 +174,7 @@ Json reconstruct(const Options &o) {
   run("cloud", "model_converter --input_path sparse/0 --output_path "
                "sparse-points.ply --output_type PLY");
   result["timings_ms"] = times;
+  result["ba_global_ratio"] = longRig ? 1.25 : 1.1;
   result["candidate_pairs"] = manifest.at("candidate_pairs");
   result["bundle_adjustment"] = "CPU Ceres";
   if (!result["unregistered"].empty())

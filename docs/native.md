@@ -1,5 +1,7 @@
 # Milestone 5 • Native Gaussian training
 
+See [the one-minute study](minute.md) for 0.6 changes to normalization, camera clearance, image caching and mapping. This page records the original milestone 5 baseline.
+
 ## Run and resume
 
 Use the README command to reconstruct a MAX2 clip and train. The following commands reuse the staged input from a successful native or reference run, bypassing video and SfM. Use different destinations for experiments and keep the original staged inputs. The supported input is the generated six-camera perspective dataset. Arbitrary COLMAP exports lack the expected filename split and masks.

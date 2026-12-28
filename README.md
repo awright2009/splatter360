@@ -1,6 +1,6 @@
-# Splatter360 0.3.0 • Windows development build
+# Splatter360 0.4.0 • Windows development build
 
-Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. The cloud is sparse geometry. Gaussian training remains future work and requesting Gaussian scene output exits with code 5.
+Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. Milestone 4 adds [reference Gaussian training](docs/milestone4.md) and verified binary PLY export with a separately installed trainer.
 
 ## Quick start
 
@@ -53,7 +53,7 @@ foreach ($p in 'windows-cpu','windows-cuda') {
 }
 ~~~
 
-In the working tree the same SDK ZIP is under ../../work/s360/sdk.zip. Use just windows-cpu without CUDA. Linux presets linux-cpu and linux-cuda require Ninja, C++20, pkg-config and development libraries for FFmpeg 8.1 with CUDA support for hardware decoding. Linux builds have not been tested here.
+For a Git checkout, supply sdk.zip separately using the FFmpeg version and checksum in dependencies.lock.json. Use just windows-cpu without CUDA. Linux presets linux-cpu and linux-cuda require Ninja, C++20, pkg-config and development libraries for FFmpeg 8.1 with CUDA support for hardware decoding. Linux builds have not been tested here.
 
 ## Local integration checks
 

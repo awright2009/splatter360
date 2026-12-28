@@ -1,4 +1,4 @@
-#include "splatter360/app.hpp"
+#include "splatter360/trainer.hpp"
 #include <sstream>
 #ifdef _WIN32
 #include <windows.h>
@@ -12,11 +12,12 @@
 namespace s360 {
 // Only machine-generated switches and relative artifact names appear here.
 // The executable and working directory are passed separately, without a shell.
-double backend(const Options &o, std::string label, std::string command) {
+double runProcess(const Options &o, const fs::path &executable,
+                  std::string label, std::string command, int failure) {
   auto begin = Clock::now();
-  std::cerr << "COLMAP " << label << "...\n";
+  std::cerr << "Backend " << label << "...\n";
   auto log = o.preview / (label + ".log");
-  auto program = fs::absolute(o.colmap);
+  auto program = fs::absolute(executable);
   int code = -1;
 #ifdef _WIN32
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -36,7 +37,7 @@ double backend(const Options &o, std::string label, std::string command) {
                            fs::absolute(o.preview).c_str(), &si, &p);
   CloseHandle(file);
   if (!ok)
-    throw Failure(7, "Failed to launch COLMAP");
+    throw Failure(7, "Failed to launch Backend");
   CloseHandle(p.hThread);
   while (WaitForSingleObject(p.hProcess, 200) == WAIT_TIMEOUT) {
     if (cancelled || ms(begin) > 3600000) {
@@ -71,7 +72,7 @@ double backend(const Options &o, std::string label, std::string command) {
   }
   close(fd);
   if (pid < 0)
-    throw Failure(7, "Cannot launch COLMAP");
+    throw Failure(7, "Cannot launch Backend");
   for (;;) {
     int status;
     auto r = waitpid(pid, &status, WNOHANG);
@@ -90,7 +91,10 @@ double backend(const Options &o, std::string label, std::string command) {
   if (cancelled)
     throw Failure(130, "Cancelled");
   if (code)
-    throw Failure(5, "COLMAP failed, see " + utf8(log));
+    throw Failure(failure, "Backend failed, see " + utf8(log));
   return ms(begin);
+}
+double backend(const Options &o, std::string label, std::string command) {
+  return runProcess(o, o.colmap, label, command, 5);
 }
 } // namespace s360

@@ -1,3 +1,5 @@
+#include "splatter360/trainer.hpp"
+#include <cstdlib>
 #include "splatter360/dataset.hpp"
 #include <algorithm>
 #include <charconv>
@@ -98,7 +100,7 @@ Json hardware(Options &o) {
   h["device"] = o.cuda ? "cuda" : "cpu";
   return h;
 }
-static std::string fingerprint(const fs::path &path) {
+std::string fingerprint(const fs::path &path) {
   std::ifstream in(path, std::ios::binary);
   std::unique_ptr<AVSHA, decltype(&av_free)> ctx(av_sha_alloc(), av_free);
   if (!ctx || av_sha_init(ctx.get(), 256))
@@ -146,6 +148,12 @@ static Options parse(const std::vector<std::string> &args) {
       o.preview = fs::u8path(value());
     } else if (key == "--colmap")
       o.colmap = fs::u8path(value());
+    else if (key == "--trainer")
+      o.trainer = fs::u8path(value());
+    else if (key == "--iterations")
+      num(o.iterations, 1, 1000000);
+    else if (key == "--max-gaussians")
+      num(o.cap, 1000, 10000000);
     else if (key == "--adaptive")
       o.fixed = false;
     else if (key == "--sfm-size")
@@ -200,9 +208,32 @@ static Options parse(const std::vector<std::string> &args) {
   }
   if (o.input.empty() || (!o.inspect && o.output.empty() && o.preview.empty()))
     throw Failure(2, "Specify -i and --inspect, --preview-dir or -o");
-  if (!o.output.empty())
-    throw Failure(
-        5, "Reconstruction and Gaussian training unavailable in this build");
+  if (!o.output.empty()) {
+    if (o.inspect || !o.preview.empty())
+      throw Failure(2, "Choose one output mode");
+    if (o.trainer.empty())
+      if (auto p = std::getenv("SPLATTER360_TRAINER"))
+        o.trainer = fs::u8path(p);
+    if (o.colmap.empty())
+      if (auto p = std::getenv("SPLATTER360_COLMAP"))
+        o.colmap = fs::u8path(p);
+    if (o.colmap.empty() || o.trainer.empty())
+      throw Failure(
+          5, "Specify --colmap EXE and --trainer EXE for reference training");
+    o.dataset = true;
+    o.preview = o.work;
+    if (o.preview.empty()) {
+      o.preview = o.output;
+      o.preview += ".work";
+    }
+    auto rel =
+        fs::weakly_canonical(fs::absolute(o.output))
+            .lexically_relative(fs::weakly_canonical(fs::absolute(o.preview)));
+    if (!rel.empty() && *rel.begin() != "..")
+      throw Failure(2, "Keep output outside the work directory");
+    checkTrainer(o);
+  } else if (!o.trainer.empty())
+    throw Failure(2, "--trainer requires -o");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
   if (o.quality != "draft" && o.quality != "balanced" && o.quality != "high")
@@ -210,7 +241,7 @@ static Options parse(const std::vector<std::string> &args) {
   if (o.inspect && !o.preview.empty())
     throw Failure(2, "Choose inspect or preview");
   if (!o.views)
-    o.views = o.quality == "high" ? 12 : 6;
+    o.views = o.output.empty() && o.quality == "high" ? 12 : 6;
   if (o.views != 6 && o.views != 12)
     throw Failure(2, "Use 6 or 12 views");
   if (!o.width)
@@ -228,7 +259,7 @@ static Options parse(const std::vector<std::string> &args) {
       throw Failure(2, "SfM size exceeds image width");
     if (o.work.empty())
       o.work = o.preview;
-    if (o.views != 6 || !o.duration)
+    if (o.views != 6 || (!o.duration && o.output.empty()))
       throw Failure(2, "Dataset requires --views 6 and --duration");
     if (fs::exists(o.preview) && !fs::is_empty(o.preview))
       throw Failure(2, "Dataset directory must be empty");
@@ -238,12 +269,14 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.3.0 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.4.0 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
-          << "splatter360 -i path (--inspect | --dataset-dir DIR "
+          << "splatter360 -i path (-o scene.ply --colmap EXE --trainer EXE "
+             "[--iterations N] [--max-gaussians N] | --inspect | --dataset-dir "
+             "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
              "[--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
              "[--seam DEG] | --preview-dir DIR [--start SEC] "
@@ -273,6 +306,12 @@ int run(const std::vector<std::string> &a) {
     nvtxRangePushA("inspect");
 #endif
     auto f = openVideo(o);
+    if (!o.output.empty() && !o.duration) {
+      o.duration = f->duration / 1e6 - o.start;
+      if (o.duration <= 0)
+        throw Failure(2, "Specify a valid clip duration");
+      result["settings"]["duration_s"] = o.duration;
+    }
     result["input"] = inspect(*f);
     result["bytes_read_probe"] = f->pb->bytes_read;
     result["input_bytes"] = fs::file_size(o.input);
@@ -307,6 +346,8 @@ int run(const std::vector<std::string> &a) {
     if (!o.colmap.empty()) {
       f.reset();
       result["sfm"] = reconstruct(o);
+      if (!o.output.empty())
+        result["training"] = SpirulaReference{}.train(o, result["sfm"]);
     }
     result["peak_ram_bytes"] = peak();
     result["timings_ms"]["total"] = ms(begin);

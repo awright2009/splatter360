@@ -1,4 +1,11 @@
 {
+  "spirula": {
+    "version": "2026.12.15",
+    "source": "https://github.com/harry7557558/spirula-studio/releases",
+    "archive": "spirula-2026.12.15-windows-vulkan-x86_64.zip",
+    "sha256": "b349c697a4e3e460318e24e69e614f0625b1d21263136c69094ee14020ae6e23",
+    "executable_sha256": "34c0c75a9d7567f5da3f59e354f05c3b358d8b3c04b13d6bb128a3f7f0ffdd0b"
+  },
  "colmap":{"version":"4.2.1","commit":"bd1fcf6","sha256":"e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881","source":"https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-cuda.zip"},
   "ffmpeg": {
     "version": "n8.1.4-49-gaa9f7a5289-20261227",

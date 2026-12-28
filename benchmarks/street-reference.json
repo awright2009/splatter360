@@ -1,0 +1,40 @@
+{
+  "training": {
+    "backend": "vulkan",
+    "bytes": 15886193,
+    "cap": 200000,
+    "device": "NVIDIA GeForce RTX 4090",
+    "evaluation": {
+      "masked_psnr": 21.794383333333332,
+      "masked_ssim": 0.7407928333333333,
+      "psnr": 21.514416666666666,
+      "ssim": 0.7274933333333334
+    },
+    "gaussians": 64051,
+    "held_out_views": 12,
+    "iterations": 3000,
+    "ply_sha256": "5223f284e27e426e024e387b9ba30b13b95283efd9853cba805207d1a61883cb",
+    "process_ms": 41767.8021,
+    "staging_ms": 455.2008,
+    "trainer": "2026.12.15 (3b01378)",
+    "training_s": 38.4827069,
+    "training_views": 84
+  },
+  "timings_ms": {
+    "inspect": 32.7075,
+    "total": 76982.3584
+  },
+  "sfm": {
+    "timings_ms": {
+      "cloud": 269.3446,
+      "export": 1238.6789,
+      "features": 4458.2681,
+      "mapping": 21231.3419,
+      "matching": 1689.8145,
+      "rig": 804.565
+    },
+    "registered_frames": 16,
+    "points": 10767,
+    "registered_images": 96
+  }
+}

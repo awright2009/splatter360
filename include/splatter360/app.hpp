@@ -45,7 +45,8 @@ struct Options {
   std::string device = "auto", quality = "balanced";
   bool dataset = false, fixed = false;
   double nadir = 36, seam = 2;
-  fs::path colmap;
+  fs::path colmap, trainer;
+  int iterations = 3000, cap = 200000;
   int gpu = 0, threads = 0, views = 0, width = 0, sfm = 0;
   double start = 0, duration = 0, fps = 0;
   bool inspect = false, profile = false, overwrite = false, verbose = false,

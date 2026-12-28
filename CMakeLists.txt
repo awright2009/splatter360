@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Splatter360 VERSION 0.6.0 LANGUAGES CXX)
+project(Splatter360 VERSION 0.6.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(S360_CUDA "Build the GPU-capable variant" OFF)
@@ -66,3 +66,11 @@ add_test(NAME gradient COMMAND test_gradient)
 
 add_executable(test_fixture tests/fixture.cpp)
 add_test(NAME cpu_resume COMMAND ${CMAKE_COMMAND} -DAPP=$<TARGET_FILE:splatter360> -DFIXTURE=$<TARGET_FILE:test_fixture> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/resume.cmake)
+
+if(S360_CUDA)
+ add_executable(test_warp tests/warp.cu)
+ target_include_directories(test_warp PRIVATE include src/cuda)
+ set_target_properties(test_warp PROPERTIES CUDA_ARCHITECTURES 89 CUDA_STANDARD 17)
+ add_test(NAME warp_gradient COMMAND test_warp)
+ set_tests_properties(warp_gradient PROPERTIES SKIP_RETURN_CODE 77)
+endif()

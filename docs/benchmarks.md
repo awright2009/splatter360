@@ -1,5 +1,7 @@
 # Protocol
 
+[Five-minute global mapping and accelerated gradients](five-minute.md) covers the 0.6.1 experiments.
+
 [One-minute comparison](minute.md) at 9,000 steps and 200,000 splats
 
 | Engine | Median staged seconds | PSNR | SSIM |

@@ -46,7 +46,7 @@ struct Options {
   bool dataset = false, fixed = false;
   double nadir = 36, seam = 2;
   fs::path colmap, trainer, resume;
-  bool fromRig = false, native = false;
+  bool fromRig = false, native = false, globalMapper = false;
   int stop = 0;
   double opacity = .18;
   int cacheMiB = 2048;

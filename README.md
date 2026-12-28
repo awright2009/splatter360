@@ -1,4 +1,4 @@
-# Splatter360 0.6.0 • Windows development build
+# Splatter360 0.6.1 • Windows development build
 
 Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. Milestone 4 adds [reference Gaussian training](docs/milestone4.md) and verified binary PLY export with a separately installed trainer.
 
@@ -16,6 +16,12 @@ See [the 60-second comparison](docs/minute.md) for matched reference results. Us
 
 ~~~powershell
 .\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o minute.ply --colmap .\colmap421\bin\colmap.exe --trainer native --duration 60 --fixed --fps 2 --device cuda --view-size 768 --iterations 9000 --max-gaussians 200000 --cache-mib 2048
+~~~
+
+For long routes, try [global mapping](docs/five-minute.md) if the default incremental mapper splits the scene. Review the path diagnostics before trusting a continuous trajectory. A 4,096 MiB target cache fits all 3,150 training images in this example.
+
+~~~powershell
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o five.ply --colmap .\colmap421\bin\colmap.exe --mapper global --trainer native --duration 300 --fixed --fps 2 --device cuda --view-size 512 --sfm-size 512 --iterations 9000 --max-gaussians 200000 --cache-mib 4096 --threads 12
 ~~~
 
 Use --profile for profile.csv alongside report.json in the native work directory. On a video input this also reads the entire recording to compute the input hash. --from-rig skips that video hash and verifies checkpoint compatibility using the staged files. Use a 0.6.x checkpoint with this version. The staged input from 0.5.x can be reused.

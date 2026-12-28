@@ -1,3 +1,4 @@
+#include "accumulate.cuh"
 #include <algorithm>
 #include <cstring>
 #include <cuda_runtime.h>
@@ -67,13 +68,6 @@ __global__ void ranges(const uint64_t *key, int n, Range *r) {
   if (i == n - 1 || int(key[i + 1] >> 32) != tile)
     r[tile].end = i + 1;
 }
-// Broadcast each contribution across a warp before updating global memory.
-__device__ void reduce(float *dst, float x) {
-  for (int k = 16; k; k /= 2)
-    x += __shfl_down_sync(0xffffffff, x, k);
-  if (threadIdx.x % 32 == 0)
-    atomicAdd(dst, x);
-}
 template <bool Back>
 __global__ void raster(const Screen *screen, const int *ids, const Range *range,
                        int w, int tiles, V *image, const V *loss,
@@ -108,16 +102,7 @@ __global__ void raster(const Screen *screen, const int *ids, const Range *range,
       Screen g{};
       bool hit = live && ray.hit<Back>(batch[j], x + .5f, y + .5f, ref, dl, g);
       if (Back && __any_sync(0xffffffff, hit)) {
-        Screen *o = grad + index[j];
-        reduce(&o->x, g.x);
-        reduce(&o->y, g.y);
-        reduce(&o->a, g.a);
-        reduce(&o->b, g.b);
-        reduce(&o->c, g.c);
-        reduce(&o->alpha, g.alpha);
-        reduce(&o->color.x, g.color.x);
-        reduce(&o->color.y, g.color.y);
-        reduce(&o->color.z, g.color.z);
+        accumulate(grad + index[j], g);
       }
     }
   }

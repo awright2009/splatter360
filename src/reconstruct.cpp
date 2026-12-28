@@ -21,6 +21,33 @@ Vec center(double w, Vec v, Vec t) {
     t[i] = -t[i] + 2 * w * d[i] - 2 * e[i];
   return t;
 }
+// These flags are inspection aids. Real turns, stops and variable sampling
+// can also cause large displacements or a reversal between samples.
+Json inspectPath(const Json &poses) {
+  std::vector<double> steps;
+  std::vector<Vec> delta;
+  for (size_t i = 1; i < poses.size(); ++i) {
+    auto d = sub(poses[i].at("center").get<Vec>(),
+                 poses[i - 1].at("center").get<Vec>());
+    delta.push_back(d);
+    steps.push_back(std::sqrt(dot(d, d)));
+  }
+  auto sorted = steps;
+  std::sort(sorted.begin(), sorted.end());
+  double median = (sorted[sorted.size() / 2] +
+                   sorted[(sorted.size() - 1) / 2]) / 2;
+  Json jumps = Json::array(), reversals = Json::array();
+  for (size_t i = 0; i < steps.size(); ++i) {
+    if (median > 0 && steps[i] > 4 * median)
+      jumps.push_back(poses[i + 1].at("pts_us")[0]);
+    if (i && dot(delta[i - 1], delta[i]) < 0)
+      reversals.push_back(poses[i].at("pts_us")[0]);
+  }
+  return {{"median_step_scene_units", median},
+          {"max_step_scene_units", sorted.back()},
+          {"over_4x_median_pts_us", jumps},
+          {"turn_over_90_deg_pts_us", reversals}};
+}
 Json analyze(const fs::path &root, const Json &manifest) {
   std::ifstream images(root / "images.txt"), points(root / "points3D.txt");
   std::map<int, Vec> centers;
@@ -97,7 +124,14 @@ Json analyze(const fs::path &root, const Json &manifest) {
   double median = angles[angles.size() / 2];
   if (!(median > 1.0))
     throw Failure(5, "Weak translational parallax. Use a moving capture.");
-  return {{"registered_frames", path.size()},
+  if (trajectory.size() != path.size())
+    throw Failure(5, "Pose timestamps do not match manifest");
+  auto diagnostics = inspectPath(trajectory);
+  if (!diagnostics["over_4x_median_pts_us"].empty() ||
+      !diagnostics["turn_over_90_deg_pts_us"].empty())
+    std::cerr << "Check abrupt camera movements in sfm.path_diagnostics\n";
+  return {{"path_diagnostics", diagnostics},
+          {"registered_frames", path.size()},
           {"registered_images", names.size()},
           {"unregistered", missing},
           {"trajectory", trajectory},
@@ -151,14 +185,27 @@ Json reconstruct(const Options &o) {
                               "--Mapper.ba_global_function_tolerance 0.00001 "
                               "--Mapper.ba_local_function_tolerance 0.00001"
                             : "";
-  run("mapping",
-      "mapper" + db +
-          " --image_path images --output_path sparse "
-          "--Mapper.ba_refine_sensor_from_rig 0 "
-          "--Mapper.ba_refine_focal_length 0 --Mapper.ba_refine_extra_params 0 "
-          "--Mapper.min_model_size 3 --Mapper.ba_use_gpu 0 "
-          "--Mapper.num_threads " +
-          std::to_string(o.threads) + cadence);
+  if (o.globalMapper) {
+    // Solve the full view graph jointly. Keep the factory virtual rig fixed.
+    run("mapping", "global_mapper" + db +
+        " --image_path images --output_path sparse "
+        "--GlobalMapper.refine_sensor_from_rig 0 "
+        "--GlobalMapper.ba_refine_focal_length 0 "
+        "--GlobalMapper.ba_refine_extra_params 0 "
+        "--GlobalMapper.ba_ceres_use_gpu 0 --GlobalMapper.gp_use_gpu 0 "
+        "--GlobalMapper.min_num_matches 10 "
+        "--GlobalMapper.ba_ceres_max_num_iterations 50 "
+        "--GlobalMapper.num_threads " + std::to_string(o.threads));
+  } else {
+    run("mapping",
+        "mapper" + db +
+            " --image_path images --output_path sparse "
+            "--Mapper.ba_refine_sensor_from_rig 0 "
+            "--Mapper.ba_refine_focal_length 0 --Mapper.ba_refine_extra_params 0 "
+            "--Mapper.min_model_size 3 --Mapper.ba_use_gpu 0 "
+            "--Mapper.num_threads " +
+            std::to_string(o.threads) + cadence);
+  }
   int components = 0;
   for (auto &p : fs::directory_iterator(root / "sparse"))
     if (p.is_directory())
@@ -174,7 +221,9 @@ Json reconstruct(const Options &o) {
   run("cloud", "model_converter --input_path sparse/0 --output_path "
                "sparse-points.ply --output_type PLY");
   result["timings_ms"] = times;
-  result["ba_global_ratio"] = longRig ? 1.25 : 1.1;
+  result["mapper"] = o.globalMapper ? "global" : "incremental";
+  if (!o.globalMapper)
+    result["ba_global_ratio"] = longRig ? 1.25 : 1.1;
   result["candidate_pairs"] = manifest.at("candidate_pairs");
   result["bundle_adjustment"] = "CPU Ceres";
   if (!result["unregistered"].empty())

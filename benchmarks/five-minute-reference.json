@@ -1,0 +1,57 @@
+{
+  "clip_seconds": 300,
+  "fps": 2,
+  "view_size": 512,
+  "registered_timestamps": 600,
+  "mapper": "global",
+  "points": 47172,
+  "mean_point_error_px": 0.45951225509857313,
+  "training_views": 3150,
+  "held_out_views": 450,
+  "iterations": 9000,
+  "gaussians": 200000,
+  "device": "RTX 4090",
+  "repetitions": 1,
+  "load": "Other jobs overlapped, especially during reference. Do not interpret as controlled speedup.",
+  "Spirula": {
+    "seconds": 227.5640648000117,
+    "base_vram": 1592115200,
+    "peak_device_vram": 3180306432,
+    "peak_rss": 4241395712,
+    "psnr_db": 20.511893450085722,
+    "ssim": 0.5012992115001145,
+    "train_s": 176.554181,
+    "higher_psnr_views": 446,
+    "higher_ssim_views": 447
+  },
+  "CUDA": {
+    "seconds": 41.82330409999122,
+    "base_vram": 1432457216,
+    "peak_device_vram": 5327777792,
+    "peak_rss": 4202270720,
+    "psnr_db": 16.830600280880503,
+    "ssim": 0.4774236953450055,
+    "gpu_ms": [
+      551.1985607412644,
+      1903.5618561655283,
+      4338.674464211799,
+      6080.87375979498,
+      4155.853570844978
+    ],
+    "image_cache": {
+      "bytes": 3303014400,
+      "requested_mib": 4096,
+      "upload_bytes": 3303014400,
+      "uploads": 3150
+    },
+    "train_s": 27.303574
+  },
+  "longer_native": {
+    "iterations": 36000,
+    "gaussians": 200000,
+    "cli_seconds": 126.93882529999999,
+    "train_s": 111.7321908,
+    "psnr_db": 18.33671913929624,
+    "ssim": 0.4960799935465234
+  }
+}

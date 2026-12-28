@@ -29,3 +29,10 @@ NativeTrainer and SpirulaReference implement IGaussianTrainer. The native adapte
 ## Bounded GPU image cache
 
 The host still holds the entire staged dataset as packed RGB and mask bytes. Parallel decoding keeps signature order stable by assigning one result slot per input. The CUDA engine reserves headroom for the model and scratch, then sizes its image cache from free VRAM and --cache-mib. Only training views enter the cache. A missed target goes through one pinned staging buffer and a nonblocking copy stream. The loss waits for its event and the step completion fence protects slot reuse. Least recently used entries are evicted. Cache allocation retries at half capacity on device allocation failure. Insufficient room for one view fails explicitly. Rendering, evaluation and export retain their original pixel resolution. CPU image scoring and PNG encoding run in bounded batches following GPU rendering. See [benchmark notes](minute.md).
+
+
+## Long recordings
+
+The optional global mapper uses joint positioning and Ceres refinement in the pinned COLMAP executable. Both mappers hold the rig extrinsics and intrinsics fixed. The same single-component, six-face, parallax and shared-center checks apply. Inspect path_diagnostics in the SfM report for displacements over four times the median and direction changes greater than 90 degrees. These sample-based heuristics can flag real stops and variable capture intervals.
+
+The CUDA backward raster pass reduces eight gradient components together. Paired lanes exchange complementary fields at offsets 16, 8 and 4, then reduce the remaining groups of four. The ninth field uses an independent shuffle tree. This reduces warp shuffle operations from 45 to 21 while retaining the existing per-field reduction order. Atomic updates across warps still have unspecified order. The warp_gradient test uses integer-valued components in eight competing warps.

@@ -60,6 +60,35 @@ def measure(label, cmd):
     (root/(label+'.measurement')).write_text(json.dumps(result))
 
 
+def validate_rig():
+    # A staging failure can leave a valid-looking prefix of images.txt.
+    # Require all six faces and cross-check the two file trees.
+    source = root/'input'
+    groups = {}
+    names = set()
+    with (source/'sparse/0/images.txt').open() as lines:
+        for line in lines:
+            if not line.strip() or line.startswith('#'):
+                continue
+            name = line.split()[-1]
+            match = re.fullmatch(r'cam([0-5])/(train|eval)-frame-([0-9]+)\.png', name)
+            if not match or name in names or next(lines, None) is None:
+                parser.error('Malformed or partial pose records')
+            camera, split, stamp = match.groups()
+            names.add(name)
+            groups.setdefault((split, stamp), set()).add(camera)
+    if not groups or any(len(faces) != 6 for faces in groups.values()):
+        parser.error('Incomplete six-camera timestamp')
+    if len({t for _, t in groups}) != len(groups) or len({s for s, _ in groups}) != 2:
+        parser.error('Invalid training/evaluation split')
+    for folder in ('images', 'masks'):
+        tree = source/folder
+        if {p.relative_to(tree).as_posix() for p in tree.rglob('*.png')} != names:
+            parser.error(f'{folder} do not match poses')
+    print(f'Validated {len(groups)} timestamps with {len(names)} views', flush=True)
+
+
+validate_rig()
 ref = 'ref-'+args.label
 run = 'cuda-'+args.label
 if (root/'results'/ref).exists() or (root/(run+'.ply.work')).exists():

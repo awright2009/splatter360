@@ -148,7 +148,12 @@ static Options parse(const std::vector<std::string> &args) {
       o.preview = fs::u8path(value());
     } else if (key == "--colmap")
       o.colmap = fs::u8path(value());
-    else if (key == "--from-rig")
+    else if (key == "--mapper") {
+      auto mode = value();
+      if (mode != "incremental" && mode != "global")
+        throw Failure(2, "Expected incremental or global mapper");
+      o.globalMapper = mode == "global";
+    } else if (key == "--from-rig")
       o.fromRig = true;
     else if (key == "--resume")
       o.resume = fs::u8path(value());
@@ -266,6 +271,8 @@ static Options parse(const std::vector<std::string> &args) {
     o.fps = o.quality == "draft" ? 1 : o.quality == "high" ? 4 : 2;
   if (!o.threads)
     o.threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 32);
+  if (o.globalMapper && o.colmap.empty())
+    throw Failure(2, "Global mapping requires --colmap");
   if (!o.colmap.empty() && (!o.dataset || !fs::is_regular_file(o.colmap)))
     throw Failure(2, "Specify --dataset-dir and a valid --colmap executable");
   if (o.dataset) {
@@ -285,7 +292,7 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.0 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.1 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -297,7 +304,7 @@ int run(const std::vector<std::string> &a) {
              "| --dataset-dir "
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
-             "[--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
+             "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
              "[--seam DEG] | --preview-dir DIR [--start SEC] "
              "[--duration SEC] [--fps N] [--views 6|12] [--view-size N] "
              "[--threads N] [--quality draft|balanced|high]) [--device "

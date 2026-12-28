@@ -1,0 +1,26 @@
+{
+  "bundle_adjustment": "CPU Ceres",
+  "candidate_pairs": 1332,
+  "mean_point_error_px": 0.5047061997706833,
+  "mean_track_length": 6.137520818463003,
+  "median_first_ray_parallax_deg": 4.5773553455773355,
+  "points": 4203,
+  "registered_frames": 16,
+  "registered_images": 96,
+  "timings_ms": {
+    "cloud": 176.8569,
+    "export": 562.6609,
+    "features": 2391.415,
+    "mapping": 10164.6423,
+    "matching": 6833.5986,
+    "rig": 376.8102
+  },
+  "unregistered": [],
+  "keypoints": 125942,
+  "verified_pairs_15_inliers": 540,
+  "input": "GS010019.360",
+  "width": 512,
+  "backend": "CPU",
+  "prep_ms": 4369.5012,
+  "wall_ms": 25058.8795
+}

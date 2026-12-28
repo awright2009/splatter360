@@ -1,0 +1,6 @@
+# Third-party notices
+
+Local evaluation build. FFmpeg shared libraries from [BtbN](https://github.com/BtbN/FFmpeg-Builds) are loaded dynamically and may be replaced with ABI-compatible builds. See [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/aa9f7a5289), third_party/FFmpeg.LICENSE (LGPL v3), docs/ffmpeg-version.txt and dependencies.lock.json. The SDK archive contains binaries and headers. Before public redistribution assemble corresponding library sources, build recipes and all transitive notices.
+
+[nlohmann/json](https://github.com/nlohmann/json/releases/tag/v3.12.0) is included under MIT in third_party/json.LICENSE. The CUDA variant links the NVIDIA CUDA runtime statically and uses NVTX from the installed toolkit, subject to NVIDIA toolkit terms. No NVIDIA driver is supplied. Reference project code, pretrained weights and private footage are excluded.
+The optional [COLMAP 4.2.1 release](https://github.com/colmap/colmap/releases/tag/4.2.1) runs as a separate process. The Windows evaluation bundle retains its original upstream ZIP as colmap421.zip. Review [COLMAP licensing](https://github.com/colmap/colmap/blob/4.2.1/COPYING.txt) and bundled dependency terms separately before distribution. No Spirula implementation is bundled.

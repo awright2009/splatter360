@@ -1,0 +1,16 @@
+{
+ "colmap":{"version":"4.2.1","commit":"bd1fcf6","sha256":"e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881","source":"https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-cuda.zip"},
+  "ffmpeg": {
+    "version": "n8.1.4-49-gaa9f7a5289-20261227",
+    "archive": "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip",
+    "source": "https://github.com/BtbN/FFmpeg-Builds",
+    "sha256": "ed7ce0c01a6abbc0a65c435fad28bba510329d233f0509e2210e356db281d453"
+  },
+  "json": {
+    "version": "3.12.0",
+    "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
+  },
+  "cuda": "12.8.61",
+  "msvc": "14.39.33519",
+  "cmake": "3.29.0"
+}

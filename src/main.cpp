@@ -1,0 +1,351 @@
+#include "splatter360/dataset.hpp"
+#include <algorithm>
+#include <charconv>
+#include <csignal>
+#include <fstream>
+#include <iomanip>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#endif
+#ifdef S360_CUDA
+#include <cuda_runtime.h>
+#include <nvtx3/nvToolsExt.h>
+#endif
+namespace s360 {
+static uint64_t peak() {
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS p{};
+  return GetProcessMemoryInfo(GetCurrentProcess(), &p, sizeof p)
+             ? p.PeakWorkingSetSize
+             : 0;
+#else
+  rusage u{};
+  getrusage(RUSAGE_SELF, &u);
+  return u.ru_maxrss * 1024ULL;
+#endif
+}
+Json hardware(Options &o) {
+  Json h = {{"logical_threads", std::thread::hardware_concurrency()},
+            {"storage_available_bytes",
+             fs::space(fs::absolute(o.input).parent_path()).available}};
+#ifdef _WIN32
+  MEMORYSTATUSEX m{};
+  m.dwLength = sizeof m;
+  GlobalMemoryStatusEx(&m);
+  h["os"] = "Windows x64";
+  h["ram_bytes"] = m.ullTotalPhys;
+  h["ram_free_bytes"] = m.ullAvailPhys;
+  char cpu[512]{};
+  DWORD len = sizeof cpu;
+  if (!RegGetValueA(HKEY_LOCAL_MACHINE,
+                    "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                    "ProcessorNameString", RRF_RT_REG_SZ, nullptr, cpu, &len))
+    h["cpu"] = cpu;
+#else
+  utsname os{};
+  uname(&os);
+  h["os"] = std::string(os.sysname) + " " + os.release;
+  h["ram_bytes"] = uint64_t(sysconf(_SC_PHYS_PAGES)) * sysconf(_SC_PAGE_SIZE);
+  std::ifstream cpu("/proc/cpuinfo");
+  std::string l;
+  while (std::getline(cpu, l))
+    if (l.starts_with("model name")) {
+      h["cpu"] = l.substr(l.find(':') + 1);
+      break;
+    }
+#endif
+  std::string why = "CPU-only build";
+#ifdef S360_CUDA
+  if (o.device != "cpu") {
+    int n = 0;
+    auto rc = cudaGetDeviceCount(&n);
+    if (rc == cudaSuccess)
+      rc = o.gpu < n ? cudaSetDevice(o.gpu) : cudaErrorInvalidDevice;
+    cudaDeviceProp d{};
+    size_t freeB = 0, total = 0;
+    if (rc == cudaSuccess)
+      rc = cudaGetDeviceProperties(&d, o.gpu);
+    if (rc == cudaSuccess)
+      rc = cudaMemGetInfo(&freeB, &total);
+    if (rc == cudaSuccess) {
+      int driver = 0, runtime = 0;
+      cudaDriverGetVersion(&driver);
+      cudaRuntimeGetVersion(&runtime);
+      h["gpu"] = {{"name", d.name},
+                  {"ordinal", o.gpu},
+                  {"cc", d.major * 10 + d.minor},
+                  {"free_bytes", freeB},
+                  {"total_bytes", total},
+                  {"driver_api", driver},
+                  {"runtime", runtime}};
+      o.cuda = true;
+    } else
+      why = cudaGetErrorString(rc);
+  }
+#endif
+  if (!o.cuda && o.device == "cuda")
+    throw Failure(7, why);
+  if (!o.cuda && o.device == "auto") {
+    h["fallback"] = why;
+    std::cerr << "CPU fallback: " << why << '\n';
+  }
+  h["device"] = o.cuda ? "cuda" : "cpu";
+  return h;
+}
+static std::string fingerprint(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  std::unique_ptr<AVSHA, decltype(&av_free)> ctx(av_sha_alloc(), av_free);
+  if (!ctx || av_sha_init(ctx.get(), 256))
+    throw Failure(7, "SHA256 unavailable");
+  std::vector<uint8_t> buf(1 << 20);
+  while (in && !cancelled) {
+    in.read((char *)buf.data(), buf.size());
+    av_sha_update(ctx.get(), buf.data(), in.gcount());
+  }
+  if (cancelled)
+    throw Failure(130, "Cancelled");
+  if (!in.eof())
+    throw Failure(3, "Hash read failed");
+  uint8_t out[32];
+  av_sha_final(ctx.get(), out);
+  std::ostringstream s;
+  for (auto b : out)
+    s << std::hex << std::setw(2) << std::setfill('0') << int(b);
+  return s.str();
+}
+static Options parse(const std::vector<std::string> &args) {
+  Options o;
+  for (size_t i = 1; i < args.size(); i++) {
+    auto key = args[i];
+    auto value = [&]() {
+      if (++i >= args.size() || args[i].empty())
+        throw Failure(2, "Missing value for " + key);
+      return args[i];
+    };
+    auto num = [&](auto &v, double lo, double hi) {
+      auto s = value();
+      auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+      if (ec != std::errc{} || ptr != s.data() + s.size() ||
+          !(v >= lo && v <= hi))
+        throw Failure(2, "Invalid " + key);
+    };
+    if (key == "-i")
+      o.input = fs::u8path(value());
+    else if (key == "-o")
+      o.output = fs::u8path(value());
+    else if (key == "--dataset-dir") {
+      if (!o.preview.empty())
+        throw Failure(2, "Choose one output directory");
+      o.dataset = true;
+      o.preview = fs::u8path(value());
+    } else if (key == "--colmap")
+      o.colmap = fs::u8path(value());
+    else if (key == "--adaptive")
+      o.fixed = false;
+    else if (key == "--sfm-size")
+      num(o.sfm, 64, 4096);
+    else if (key == "--sfm" || key == "--ba") {
+      auto mode = value();
+      if (mode != "auto" && mode != (key == "--sfm" ? "perspective" : "ceres"))
+        throw Failure(
+            2, "Only perspective SfM and Ceres are validated in this build");
+    } else if (key == "--fixed" || key == "--no-adaptive")
+      o.fixed = true;
+    else if (key == "--nadir")
+      num(o.nadir, 0, 70);
+    else if (key == "--seam")
+      num(o.seam, 0, 10);
+    else if (key == "--preview-dir") {
+      if (!o.preview.empty())
+        throw Failure(2, "Choose one output directory");
+      o.preview = fs::u8path(value());
+    } else if (key == "--start")
+      num(o.start, 0, 86400);
+    else if (key == "--duration")
+      num(o.duration, .000001, 86400);
+    else if (key == "--fps")
+      num(o.fps, .01, 30);
+    else if (key == "--views")
+      num(o.views, 6, 12);
+    else if (key == "--view-size")
+      num(o.width, 32, 4096);
+    else if (key == "--inspect")
+      o.inspect = true;
+    else if (key == "--device")
+      o.device = value();
+    else if (key == "--gpu")
+      num(o.gpu, 0, 255);
+    else if (key == "--threads")
+      num(o.threads, 1, 256);
+    else if (key == "--quality")
+      o.quality = value();
+    else if (key == "--profile")
+      o.profile = true;
+    else if (key == "--verbose")
+      o.verbose = true;
+    else if (key == "--progress-json")
+      o.progress = true;
+    else if (key == "--overwrite")
+      o.overwrite = true;
+    else if (key == "--work-dir")
+      o.work = fs::u8path(value());
+    else
+      throw Failure(2, "Unknown or unsupported option " + key);
+  }
+  if (o.input.empty() || (!o.inspect && o.output.empty() && o.preview.empty()))
+    throw Failure(2, "Specify -i and --inspect, --preview-dir or -o");
+  if (!o.output.empty())
+    throw Failure(
+        5, "Reconstruction and Gaussian training unavailable in this build");
+  if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
+    throw Failure(2, "Invalid device");
+  if (o.quality != "draft" && o.quality != "balanced" && o.quality != "high")
+    throw Failure(2, "Invalid preset");
+  if (o.inspect && !o.preview.empty())
+    throw Failure(2, "Choose inspect or preview");
+  if (!o.views)
+    o.views = o.quality == "high" ? 12 : 6;
+  if (o.views != 6 && o.views != 12)
+    throw Failure(2, "Use 6 or 12 views");
+  if (!o.width)
+    o.width = o.quality == "draft" ? 768 : o.quality == "high" ? 1920 : 1536;
+  if (!o.fps)
+    o.fps = o.quality == "draft" ? 1 : o.quality == "high" ? 4 : 2;
+  if (!o.threads)
+    o.threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 32);
+  if (!o.colmap.empty() && (!o.dataset || !fs::is_regular_file(o.colmap)))
+    throw Failure(2, "Specify --dataset-dir and a valid --colmap executable");
+  if (o.dataset) {
+    if (!o.sfm)
+      o.sfm = o.width;
+    if (o.sfm > o.width)
+      throw Failure(2, "SfM size exceeds image width");
+    if (o.work.empty())
+      o.work = o.preview;
+    if (o.views != 6 || !o.duration)
+      throw Failure(2, "Dataset requires --views 6 and --duration");
+    if (fs::exists(o.preview) && !fs::is_empty(o.preview))
+      throw Failure(2, "Dataset directory must be empty");
+  }
+  return o;
+}
+int run(const std::vector<std::string> &a) {
+  try {
+    if (a.size() == 2 && a[1] == "--version") {
+      std::cout << "Splatter360 0.3.0 FFmpeg " << av_version_info() << '\n';
+      return 0;
+    }
+    if (a.size() == 2 && a[1] == "--help") {
+      std::cout
+          << "splatter360 -i path (--inspect | --dataset-dir DIR "
+             "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
+             "[--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
+             "[--seam DEG] | --preview-dir DIR [--start SEC] "
+             "[--duration SEC] [--fps N] [--views 6|12] [--view-size N] "
+             "[--threads N] [--quality draft|balanced|high]) [--device "
+             "auto|cpu|cuda] [--gpu N] [--profile] [--progress-json] "
+             "[--work-dir DIR] [--overwrite] [--verbose]\n";
+      return 0;
+    }
+    auto begin = Clock::now();
+    auto o = parse(a);
+    std::signal(SIGINT, [](int) { cancelled = true; });
+    av_log_set_level(o.verbose ? AV_LOG_INFO : AV_LOG_ERROR);
+    if (!fs::is_regular_file(o.input))
+      throw Failure(3, "Input is not a local regular file");
+    Json result;
+    result["settings"] = {
+        {"quality", o.quality}, {"threads", o.threads},
+        {"start_s", o.start},   {"duration_s", o.duration},
+        {"fps", o.fps},         {"requested_device", o.device},
+        {"gpu", o.gpu},         {"profile", o.profile}};
+    result["hardware"] = hardware(o);
+    std::cerr << "Inspecting " << utf8(o.input) << " on "
+              << (o.cuda ? "CUDA-capable" : "CPU") << " build\n";
+    auto t = Clock::now();
+#ifdef S360_CUDA
+    nvtxRangePushA("inspect");
+#endif
+    auto f = openVideo(o);
+    result["input"] = inspect(*f);
+    result["bytes_read_probe"] = f->pb->bytes_read;
+    result["input_bytes"] = fs::file_size(o.input);
+    result["timings_ms"]["inspect"] = ms(t);
+#ifdef S360_CUDA
+    nvtxRangePop();
+#endif
+    if (o.profile) {
+      t = Clock::now();
+      result["sha256"] = fingerprint(o.input);
+      result["timings_ms"]["hash"] = ms(t);
+    }
+    if (!o.preview.empty()) {
+      auto ids = result["input"]["video_indices"].get<std::vector<int>>();
+      std::cerr << "Sampling synchronized views...\n";
+      try {
+        result["preview"] = preview(*f, o, ids);
+      } catch (const Failure &e) {
+        if (!o.cuda || o.device != "auto" || e.code != 7 ||
+            !fs::is_empty(o.preview))
+          throw;
+        std::cerr << "GPU unavailable, retrying CPU: " << e.what() << '\n';
+        result["hardware"]["fallback"] = e.what();
+        result["hardware"]["device"] = "cpu";
+        o.cuda = false;
+        f = openVideo(o);
+        result["preview"] = preview(*f, o, ids);
+      }
+    }
+    if (o.dataset)
+      result["settings"]["sfm_size"] = o.sfm;
+    if (!o.colmap.empty()) {
+      f.reset();
+      result["sfm"] = reconstruct(o);
+    }
+    result["peak_ram_bytes"] = peak();
+    result["timings_ms"]["total"] = ms(begin);
+    result["event"] = "complete";
+    std::string report = result.dump(o.progress ? -1 : 2, ' ', false,
+                                     Json::error_handler_t::replace);
+    if (!o.work.empty()) {
+      fs::create_directories(o.work);
+      auto out = o.work / "report.json";
+      if (fs::exists(out) && (!o.overwrite || fs::equivalent(out, o.input)))
+        throw Failure(2, "Refusing to overwrite report");
+      std::ofstream file(out, std::ios::binary);
+      file << report << '\n';
+      file.close();
+      if (!file)
+        throw Failure(7, "Cannot write report");
+    }
+    std::cerr << "Wall " << result["timings_ms"]["total"] << " ms, peak RAM "
+              << peak() / 1048576 << " MiB\n";
+    std::cout << report << std::endl;
+    return std::cout ? 0 : 7;
+  } catch (const Failure &e) {
+    std::cerr << e.what() << '\n';
+    return e.code;
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 7;
+  }
+}
+} // namespace s360
+#ifdef _WIN32
+int wmain(int n, wchar_t **a) {
+  std::vector<std::string> args;
+  for (int i = 0; i < n; i++)
+    args.push_back(s360::utf8(a[i]));
+  return s360::run(args);
+}
+#else
+int main(int n, char **a) {
+  return s360::run(std::vector<std::string>(a, a + n));
+}
+#endif

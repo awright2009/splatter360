@@ -1,0 +1,70 @@
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <json.hpp>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/display.h>
+#include <libavutil/pixdesc.h>
+#include <libavutil/sha.h>
+}
+namespace s360 {
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+inline std::atomic_bool cancelled = false;
+struct Failure : std::runtime_error {
+  int code;
+  Failure(int c, const std::string &s) : std::runtime_error(s), code(c) {}
+};
+inline void check(int rc, int code, const char *operation) {
+  if (cancelled)
+    throw Failure(130, "Cancelled");
+  if (rc < 0) {
+    char buf[256]{};
+    av_strerror(rc, buf, sizeof buf);
+    throw Failure(code, std::string(operation) + ": " + buf);
+  }
+}
+inline double ms(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start)
+      .count();
+}
+inline std::string utf8(const fs::path &p) {
+  auto u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+struct Options {
+  fs::path input, preview, work, output;
+  std::string device = "auto", quality = "balanced";
+  bool dataset = false, fixed = false;
+  double nadir = 36, seam = 2;
+  fs::path colmap;
+  int gpu = 0, threads = 0, views = 0, width = 0, sfm = 0;
+  double start = 0, duration = 0, fps = 0;
+  bool inspect = false, profile = false, overwrite = false, verbose = false,
+       progress = false, cuda = false;
+};
+struct Close {
+  void operator()(AVFormatContext *p) const { avformat_close_input(&p); }
+};
+using Input = std::unique_ptr<AVFormatContext, Close>;
+struct IVideoFormat {
+  virtual bool probe(const AVFormatContext &) const = 0;
+  virtual std::string describe() const = 0;
+  virtual std::vector<int> decodePlan(const AVFormatContext &) const = 0;
+  virtual Json projectionModel() const = 0;
+  virtual Json metadata(const AVFormatContext &) const = 0;
+  virtual ~IVideoFormat() = default;
+};
+Input openVideo(const Options &);
+Json inspect(const AVFormatContext &);
+Json preview(AVFormatContext &, const Options &, std::vector<int>);
+Json hardware(Options &);
+} // namespace s360

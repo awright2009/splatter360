@@ -1,0 +1,70 @@
+# Splatter360 0.3.0 • Windows development build
+
+Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. The cloud is sparse geometry. Gaussian training remains future work and requesting Gaussian scene output exits with code 5.
+
+## Quick start
+
+Extract the Windows archive first. Run these commands in PowerShell from its Splatter360 folder. Keep the shared DLLs beside both programs. Use splatter360-cpu.exe for the standalone CPU build. The CUDA build targets the RTX 4090 and supports CPU execution with --device cpu. Explicit CUDA requests fail if unavailable. Auto can fall back to CPU during initialization.
+
+~~~powershell
+.\bin\splatter360.exe -i G:\100GOPRO\GS010020.360 --inspect --work-dir report
+.\bin\splatter360.exe -i G:\100GOPRO\GS010020.360 --device cuda --preview-dir frames --view-size 512 --duration 4 --fps 2 --profile
+~~~
+
+The first command saves report/report.json. Both print JSON to stdout and diagnostics to stderr. --progress-json makes the final record compact. --profile adds a separate SHA-256 pass over the **whole file**, even for a short interval. Omit it when quickly inspecting large clips. Existing output files require --overwrite. Use a fresh directory per clip. Failed or interrupted jobs can leave partial outputs.
+
+Without --duration the preview selects one synchronized pair at or after --start in seconds. Seeking currently decodes from the beginning. Each timestamp produces one 2:1 equirectangular panorama and six 100° square perspective images in binary RGB PPM. The filename contains the first track's PTS in microseconds. Six-view order is forward, right, back, left, up, down. Twelve views use four yaw angles at each pitch of −45°, 0°, +45°. The coordinates are camera relative. No horizon stabilization or GPS processing is applied.
+
+| --quality | --views | --view-size | --fps |
+|---|---:|---:|---:|
+| draft | 6 | 768 | 1 |
+| balanced (default) | 6 | 1536 | 2 |
+| high | 12 | 1920 | 4 |
+
+Override any individual setting. At 512 pixels, six views plus panorama use 6 MiB per timestamp. Keep intervals short. Read [inspection notes](docs/inspection.md) before treating the geometry as calibrated.
+
+## Sparse reconstruction
+
+In the Windows bundle, extract the included COLMAP archive once. Keep its bin and plugins folders together. The executable is optional for inspection, previews and dataset-only export.
+
+~~~powershell
+if ((Get-FileHash colmap421.zip).Hash -ne (Get-Content dependencies.lock.json -Raw | ConvertFrom-Json).colmap.sha256) { throw 'COLMAP checksum mismatch' }
+Expand-Archive colmap421.zip -DestinationPath colmap421
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 --dataset-dir street --colmap .\colmap421\bin\colmap.exe --device cuda --duration 8 --fps 2 --view-size 768
+~~~
+
+Use a new empty destination for every run. Choose --device cpu for software decode and CPU SIFT. Omit --colmap for dataset preparation alone. Explicit --duration and six views are required for datasets. --quality high needs an explicit --views 6. --sfm-size limits the feature extraction resolution to at most the view size. --adaptive is on by default. --no-adaptive selects fixed sampling. --nadir 36 and --seam 2 set mask half-angles in degrees. --ba ceres and --sfm perspective are the current validated choices. Only pass a trusted executable to --colmap.
+
+Open street/sparse-points.ply in a point-cloud viewer, or import street/sparse/0 into COLMAP with street/images. The text version is in street/model. See street/report.json for camera centers in timestamp order, parallax and timing. Failed jobs can leave artifacts and per-stage logs for diagnosis. Disconnected or weak reconstructions are rejected. See [reconstruction notes](docs/reconstruction.md) for tests, limits and the coordinate convention.
+
+## Rebuild
+
+From the source folder with CMake 3.25+, Visual Studio 2022 C++ x64 and optionally CUDA 12.8 with VS integration. The offline source bundle contains the exact FFmpeg SDK archive. No downloads occur in the build.
+
+~~~powershell
+$pin = (Get-Content dependencies.lock.json -Raw | ConvertFrom-Json).ffmpeg
+if ((Get-FileHash sdk.zip).Hash -ne $pin.sha256) { throw 'SDK checksum mismatch' }
+Expand-Archive sdk.zip -DestinationPath out/sdk -Force
+$env:FFMPEG_ROOT = (Get-Item out/sdk/*/include).Parent.FullName
+foreach ($p in 'windows-cpu','windows-cuda') {
+    cmake --preset $p
+    cmake --build --preset $p --parallel 4
+    ctest --preset $p
+}
+~~~
+
+In the working tree the same SDK ZIP is under ../../work/s360/sdk.zip. Use just windows-cpu without CUDA. Linux presets linux-cpu and linux-cuda require Ninja, C++20, pkg-config and development libraries for FFmpeg 8.1 with CUDA support for hardware decoding. Linux builds have not been tested here.
+
+## Local integration checks
+
+Run from the project root after both builds. Only these test scripts require Python 3.10+ and the pixel comparison requires NumPy. Use the original three-file sample directory. The tests overwrite dedicated scratch output under out and measurement JSON under benchmarks.
+
+~~~powershell
+foreach ($d in 'cpu','cuda') {
+    python tests/verify.py build/windows-$d/Release/splatter360.exe "$env:FFMPEG_ROOT/bin/ffprobe.exe" G:/100GOPRO/GS010020.360 $d
+}
+python tests/preview.py G:/100GOPRO/GS010020.360
+python tests/outdoor.py G:/100GOPRO/GS020019.360
+~~~
+
+See [performance](docs/benchmarks.md), [architecture](docs/architecture.md), [Spirula](docs/spirula-review.md), [Aertak and PERF-GS](docs/aertak-review.md) and [third-party notices](THIRD_PARTY_NOTICES.md).

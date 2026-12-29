@@ -144,6 +144,8 @@ void Renderer::init()
 }
 void Renderer::destroy()
 {
+    if (pending.valid())
+        pending.wait();
     glDeleteProgram(solid);
     glDeleteProgram(gaussian);
     glDeleteBuffers(1, &attrs);
@@ -154,6 +156,8 @@ void Renderer::destroy()
 }
 void Renderer::upload(const Scene &s)
 {
+    if (pending.valid())
+        pending.get(); // release the old scene before it can be replaced
     static_assert(sizeof(Splat) == 55 * sizeof(float));
     GLint64 limit;
     glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &limit);
@@ -214,38 +218,63 @@ void Renderer::draw(const Scene &s, const Camera &c, int w, int h, Mode mode, fl
     glUniform1i(glGetUniformLocation(p, "useSH"), sh);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, attrs);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, colors);
-    // Translation shifts all center depths equally. Only rotation changes order.
-    if (!sorted || len(oldDir - forward) > 1e-6f)
+    // Camera uniforms always use the latest input. Only the back-to-front
+    // blend order can lag, with at most one CPU job and no queued mouse events.
+    if (pending.valid() && pending.wait_for(chrono::seconds(0)) == future_status::ready)
     {
-        size_t n = s.vertices.size();
-        keys.resize(n);
-        ids.resize(n);
-        temp.resize(n);
-        for (unsigned i = 0; i < n; i++)
-        {
-            keys[i] = backToFrontKey(dot(s.vertices[i].p, forward));
-            ids[i] = i;
-        }
-        for (int shift : {0, 16})
-        {
-            bins.assign(65536, 0);
-            for (unsigned k : keys)
-                ++bins[(k >> shift) & 65535];
-            unsigned sum = 0;
-            for (auto &v : bins)
-            {
-                unsigned m = v;
-                v = sum;
-                sum += m;
-            }
-            for (unsigned i : ids)
-                temp[bins[(keys[i] >> shift) & 65535]++] = i;
-            ids.swap(temp);
-        }
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, n * 4, ids.data(), GL_STREAM_DRAW);
-        sorted = true;
-        oldDir = forward;
+        pending.get();
+        publishOrder(pendingDir);
     }
-    glDrawElements(GL_POINTS, GLsizei(ids.size()), GL_UNSIGNED_INT, nullptr);
+    if (!pending.valid() && (!sorted || len(oldDir - forward) > 1e-6f))
+    {
+        if (!sorted || s.vertices.size() < 50000)
+        {
+            order(s, forward);
+            publishOrder(forward);
+        }
+        else
+        {
+            pendingDir = forward;
+            pending = async(launch::async, [this, &s, forward] { order(s, forward); });
+        }
+    }
+    glDrawElements(GL_POINTS, GLsizei(s.vertices.size()), GL_UNSIGNED_INT, nullptr);
     glDisable(GL_BLEND);
+}
+
+// Called only on the GL thread after the worker relinquishes the staging arrays.
+void Renderer::publishOrder(V direction)
+{
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, ids.size() * sizeof(unsigned), ids.data(), GL_STREAM_DRAW);
+    oldDir = direction;
+    sorted = true;
+}
+
+void Renderer::order(const Scene &s, V forward)
+{
+    size_t n = s.vertices.size();
+    keys.resize(n);
+    ids.resize(n);
+    temp.resize(n);
+    for (unsigned i = 0; i < n; i++)
+    {
+        keys[i] = backToFrontKey(dot(s.vertices[i].p, forward));
+        ids[i] = i;
+    }
+    for (int shift : {0, 16})
+    {
+        bins.assign(65536, 0);
+        for (unsigned k : keys)
+            ++bins[(k >> shift) & 65535];
+        unsigned sum = 0;
+        for (auto &v : bins)
+        {
+            unsigned m = v;
+            v = sum;
+            sum += m;
+        }
+        for (unsigned i : ids)
+            temp[bins[(keys[i] >> shift) & 65535]++] = i;
+        ids.swap(temp);
+    }
 }

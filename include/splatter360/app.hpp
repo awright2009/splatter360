@@ -53,6 +53,8 @@ struct Options {
   bool samOptions = false;
   bool fromRig = false, native = false, globalMapper = false;
   int stop = 0;
+  fs::path depthDir, classesDir, depthModel, labelModel, modelPython;
+  bool geometry = false;
   double opacity = .18;
   int cacheMiB = 2048, background = 0;
   int iterations = 3000, cap = 200000;

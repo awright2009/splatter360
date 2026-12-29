@@ -1,0 +1,5 @@
+#pragma once
+namespace s360 {
+inline constexpr char depthWorker[] = R"s360py(@DEPTH_WORKER@)s360py";
+inline constexpr char labelWorker[] = R"s360py(@LABEL_WORKER@)s360py";
+}

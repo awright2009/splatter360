@@ -1,5 +1,7 @@
 #include "splatter360/trainer.hpp"
 #include "splatter360/gaussian.hpp"
+#include "splatter360/geometry.hpp"
+#include "model_workers.hpp"
 #include "splatter360/dataset.hpp"
 #include "splatter360/ply.hpp"
 #include <fstream>
@@ -64,6 +66,7 @@ void decode(const fs::path &path, int w, std::vector<Pixel> &data, bool mask) {
 struct Scene {
   std::vector<State> s;
   std::vector<View> views;
+  std::vector<std::string> names;
   std::vector<int> train, test;
   V origin{};
   float scale = 1;
@@ -299,6 +302,7 @@ Scene readScene(const fs::path &root, const Options &o) {
   });
   for (auto &hash : hashes)
     scene.identity += hash;
+  scene.names = std::move(paths);
   addBackground(scene, o);
   return scene;
 }
@@ -368,7 +372,22 @@ void refine(std::vector<State> &s, int cap, int fixed) {
   for (auto &a : s)
     a.score = a.seen = 0;
 }
-void writePly(const Scene &scene, const Options &o) {
+int writePly(const Scene &scene, const Options &o, const Geometry &geometry) {
+  std::vector<V> normals;
+  std::vector<float> classes;
+  if (!o.classesDir.empty())
+    classes.resize(scene.s.size());
+  int count = 0;
+  if (geometry.metricMaps) {
+    normals.resize(scene.s.size());
+#pragma omp parallel for num_threads(o.threads) reduction(+ : count)
+    for (int i = scene.background; i < int(scene.s.size()); ++i) {
+      if (!classes.empty())
+        classes[i] = float(geometry.classify(triple(scene.s[i].p)));
+      normals[i] = geometry.normal(triple(scene.s[i].p));
+      count += dot(normals[i], normals[i]) > .5f;
+    }
+  }
   auto path = o.work / "native.ply";
   std::ofstream out(path, std::ios::binary);
   out << "ply\nformat binary_little_endian 1.0\nelement vertex "
@@ -384,10 +403,14 @@ void writePly(const Scene &scene, const Options &o) {
   for (auto name : {"opacity", "scale_0", "scale_1", "scale_2", "rot_0",
                     "rot_1", "rot_2", "rot_3"})
     field(name);
+  if (!classes.empty())
+    field("class_id");
   out << "end_header\n";
   for (auto &a : scene.s) {
     float row[62]{};
     put(row, triple(a.p) * scene.scale + scene.origin);
+    if (!normals.empty())
+      put(row + 3, normals[&a - scene.s.data()]);
     put(row + 6, triple(a.p + 11));
     for (int j = 0; j < 3; j++) {
       for (int k = 0; k < 15; k++)
@@ -397,13 +420,17 @@ void writePly(const Scene &scene, const Options &o) {
     row[54] = a.p[10];
     std::copy_n(a.p + 6, 4, row + 58);
     out.write((char *)row, sizeof row);
+    if (!classes.empty())
+      out.write(reinterpret_cast<const char *>(&classes[&a - scene.s.data()]),
+                sizeof(float));
   }
   out.close();
   require(bool(out), "PLY write failed");
   std::ifstream in(path, std::ios::binary);
-  verifyPly(in, scene.s.size());
+  verifyPly(in, scene.s.size(), !classes.empty());
   in.close();
   publish(path, o);
+  return count;
 }
 std::string signature(const Scene &scene, const Options &o) {
   auto key = Json::array({"S360-6-1", scene.identity, o.iterations, o.cap,
@@ -411,6 +438,7 @@ std::string signature(const Scene &scene, const Options &o) {
                           scene.origin.z});
   if (o.background)
     key.push_back(o.background);
+  if (o.geometry) key.push_back("geometry-v1");
   return key.dump();
 }
 uint32_t checksum(const Scene &scene, int step) {
@@ -501,8 +529,83 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
     fs::create_directories(o.work);
     if (!o.fromRig)
       stage(o.preview, sfm);
-    auto scene = readScene(o.fromRig ? o.input : o.preview / "input", o);
+    const auto rig = o.fromRig ? o.input : o.preview / "input";
+    // Run opt-in workers before loading all RGB views or allocating CUDA
+    // training buffers. User paths travel as JSON, never as shell text.
+    auto worker = [&](const std::string &name, const char *source,
+                      const fs::path &model, const fs::path &dir) {
+      Json args = Json::array({utf8(fs::absolute(rig)), utf8(fs::absolute(dir)),
+                               "--model", utf8(fs::absolute(model)), "--device",
+                               o.cuda ? (name == "depth" ? "cuda:" : "") +
+                                            std::to_string(o.gpu)
+                                      : "cpu"});
+      std::ofstream script(o.preview / (name + ".py"), std::ios::binary);
+      script << "import sys, json\nsys.argv = [sys.argv[0]] + json.load(open('"
+             << name << "-args.json', encoding='utf8'))\n" << source;
+      script.close();
+      std::ofstream config(o.preview / (name + "-args.json"), std::ios::binary);
+      config << args.dump();
+      config.close();
+      require(bool(script) && bool(config), "Cannot prepare model worker");
+      runProcess(o, o.modelPython, name, "-I " + name + ".py", 7);
+    };
+    if (!o.depthModel.empty())
+      worker("depth", depthWorker, o.depthModel, o.depthDir);
+    if (!o.labelModel.empty())
+      worker("labels", labelWorker, o.labelModel, o.classesDir);
+    auto scene = readScene(rig, o);
     auto &s = scene.s;
+    Geometry geometry;
+    if (o.geometry)
+      geometry.build(scene.views, s, scene.background);
+    if (!o.depthDir.empty()) {
+      std::vector<float> depth(384 * 384);
+      Json labels;
+      if (!o.classesDir.empty()) {
+        std::ifstream file(o.classesDir / "classes.json");
+        require(bool(file), "Missing classes.json");
+        labels = Json::parse(file);
+        require(labels.is_object() && labels.contains("0"),
+                "Invalid class table");
+      }
+      for (auto &map : geometry.maps) {
+        auto index = map.view - scene.views.data();
+        auto file = o.depthDir / scene.names.at(index);
+        file.replace_extension(".f32");
+        std::ifstream in(file, std::ios::binary);
+        require(bool(in.read(reinterpret_cast<char *>(depth.data()),
+                             depth.size() * sizeof(float))) &&
+                    in.peek() == EOF &&
+                    std::all_of(depth.begin(), depth.end(),
+                                [](float d) { return d >= 0 && d <= 81; }),
+                "Missing or invalid 384x384 outdoor depth");
+        scene.identity += fingerprint(file);
+        if (!o.classesDir.empty()) {
+          auto mask = o.classesDir / scene.names.at(index);
+          mask.replace_extension(".u8");
+          std::ifstream input(mask, std::ios::binary);
+          map.labels.resize(384 * 384);
+          require(bool(input.read(reinterpret_cast<char *>(map.labels.data()),
+                                  map.labels.size())) &&
+                      input.peek() == EOF,
+                  "Missing or invalid class mask");
+          std::array<bool, 256> used{};
+          for (auto id : map.labels)
+            used[id] = true;
+          for (unsigned i = 0; i < 256; i++)
+            if (used[i])
+              require(labels.contains(std::to_string(i)) &&
+                          labels.at(std::to_string(i)).is_string(),
+                      "Unmapped class ID");
+          scene.identity += fingerprint(mask);
+        }
+        int cells = map.addDepth(depth);
+        geometry.metricCells += cells;
+        geometry.metricMaps += cells > 0;
+      }
+      require(geometry.metricMaps > 0,
+              "No outdoor maps agree with sparse depths");
+    }
     int start = restore(scene, o);
     std::unique_ptr<Engine> engine;
 #ifdef S360_CUDA
@@ -536,6 +639,8 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
         auto t = Clock::now();
         engine->save(s);
         constrain(scene, o.threads);
+        if (o.geometry && (step - 200) % 600 == 0)
+          geometry.apply(s, scene.background, o.threads, step >= 800);
         refine(s, o.cap, scene.background);
         engine->load(s);
         densify += ms(t);
@@ -574,12 +679,32 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                                {"uploads", engine->uploads},
                                {"upload_bytes", engine->uploadBytes}};
     }
+    if (o.geometry)
+      result["geometry"] = {{"anchors", geometry.anchors},
+                            {"training_maps", geometry.maps.size()},
+                            {"metric_maps", geometry.metricMaps},
+                            {"metric_cells", geometry.metricCells},
+                            {"depth_updates", geometry.corrections},
+                            {"rejected", geometry.rejected},
+                            {"shrunk", geometry.shrunk}};
     if (last == o.iterations) {
       auto evalStart = Clock::now();
       result["evaluation"] = evaluate(*engine, scene, o, last);
       result["evaluation_ms"] = ms(evalStart);
       auto exportStart = Clock::now();
-      writePly(scene, o);
+      if (!o.classesDir.empty()) {
+        auto dest = o.output;
+        dest += ".classes.json";
+        fs::create_directories(fs::absolute(dest).parent_path());
+        auto table = o.classesDir / "classes.json";
+        if (!fs::exists(dest))
+          fs::copy_file(table, dest);
+        require(fingerprint(dest) == fingerprint(table),
+                "Conflicting output class table");
+      }
+      int normalCount = writePly(scene, o, geometry);
+      if (o.geometry)
+        result["geometry"]["normals"] = normalCount;
       result["bytes"] = fs::file_size(o.output);
       result["ply_sha256"] = fingerprint(o.output);
       result["export_ms"] = ms(exportStart);

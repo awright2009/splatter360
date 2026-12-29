@@ -1,6 +1,8 @@
-# Splatter360 0.6.7 • Windows development build
+# Splatter360 0.6.8 • Windows development build
 
-[Training comparison with Graphdeco](docs/graphdeco-comparison.md) · [PlyView controls](plyview/README.md)
+External models are opt-in. Download your own weights and enable them with --sam3, --depth-anything or --yolo. Native training works without Python or model downloads.
+
+[Depth, normals and class IDs](docs/geometry.md) · [Training comparison with Graphdeco](docs/graphdeco-comparison.md) · [PlyView controls](plyview/README.md)
 
 The desktop package includes [PlyView](plyview/README.md). Run `bin/PlyView.exe scene.ply` or drag a PLY onto the Windows viewer. The Linux X11/GLX viewer also builds independently with `cmake -S plyview -B build/view && cmake --build build/view`. Both share a renderer, camera and PLY loader. The new viewer does not change training.
 

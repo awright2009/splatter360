@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -127,6 +128,11 @@ struct Renderer
     std::vector<unsigned> ids, temp, keys, bins;
     V oldDir{};
     bool sorted = false;
+    // Declared last so destruction joins the worker before releasing its buffers.
+    std::future<void> pending;
+    V pendingDir{};
+    void order(const Scene &, V);
+    void publishOrder(V);
     void init();
     void upload(const Scene &);
     void destroy();

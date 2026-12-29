@@ -16,7 +16,8 @@ double runProcess(const Options &o, const fs::path &executable,
                   std::string label, std::string command, int failure) {
   auto begin = Clock::now();
   std::cerr << "Backend " << label << "...\n";
-  const double timeoutMs = label == "sam3" ? 86400000. : 3600000.;
+  const double timeoutMs = (label == "sam3" || label == "depth" || label == "labels")
+                               ? 86400000. : 3600000.;
   auto log = o.preview / (label + ".log");
   auto program = fs::absolute(executable);
   int code = -1;

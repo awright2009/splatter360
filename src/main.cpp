@@ -160,6 +160,19 @@ static Options parse(const std::vector<std::string> &args) {
       o.resume = fs::u8path(value());
     else if (key == "--stop-after")
       num(o.stop, 1, 1000000);
+    else if (key == "--depth-anything")
+      o.depthModel = fs::u8path(value());
+    else if (key == "--yolo")
+      o.labelModel = fs::u8path(value());
+    else if (key == "--model-python")
+      o.modelPython = fs::u8path(value());
+    else if (key == "--classes-dir")
+      o.classesDir = fs::u8path(value());
+    else if (key == "--depth-dir") {
+      o.depthDir = fs::u8path(value());
+      o.geometry = true;
+    } else if (key == "--geometry")
+      o.geometry = true;
     else if (key == "--initial-opacity")
       num(o.opacity, .001, .95);
     else if (key == "--trainer")
@@ -274,7 +287,32 @@ static Options parse(const std::vector<std::string> &args) {
     throw Failure(2, "--trainer requires -o");
   if (!o.resume.empty() && !o.fromRig)
     throw Failure(2, "Resume from staged --from-rig input");
-  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop || o.background))
+  if (!o.depthModel.empty() || !o.labelModel.empty()) {
+    if (!o.native || o.output.empty())
+      throw Failure(2, "Model flags require native training");
+    if (!o.depthModel.empty()) {
+      if (!o.depthDir.empty())
+        throw Failure(2, "Choose --depth-anything or cached --depth-dir");
+      for (auto name : {"config.json", "preprocessor_config.json", "model.safetensors"})
+        if (!fs::is_regular_file(o.depthModel / name))
+          throw Failure(2, "--depth-anything needs a local Metric Outdoor Large snapshot");
+      o.depthDir = o.preview / "depth";
+      o.geometry = true;
+    }
+    if (!o.labelModel.empty()) {
+      if (!o.classesDir.empty())
+        throw Failure(2, "Choose --yolo or cached --classes-dir");
+      if (!fs::is_regular_file(o.labelModel) || o.labelModel.extension() != ".pt")
+        throw Failure(2, "--yolo needs local segmentation weights (.pt)");
+      o.classesDir = o.preview / "labels";
+    }
+    if (!fs::is_regular_file(o.modelPython))
+      throw Failure(2, "Supply --model-python pointing to a Python executable");
+  } else if (!o.modelPython.empty())
+    throw Failure(2, "--model-python requires --depth-anything or --yolo");
+  if (!o.classesDir.empty() && o.depthDir.empty())
+    throw Failure(2, "Class labels require --depth-anything or --depth-dir");
+  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop || o.background || o.geometry))
     throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
@@ -344,14 +382,15 @@ static Json maskObjects(const Options &o) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.7 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.8 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
-             "[--initial-opacity F] "
+             "[--geometry] [--depth-anything LOCAL_DIR | --depth-dir DIR] "
+             "[--yolo LOCAL_SEG.pt | --classes-dir DIR] [--model-python EXE] [--initial-opacity F] "
              "[--background-splats N] [--cache-mib N] [--iterations N] [--max-gaussians N] | --inspect "
              "| --dataset-dir "
              "DIR "

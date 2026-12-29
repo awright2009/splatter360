@@ -9,7 +9,8 @@
 namespace s360 {
 // Narrow profile of the interchange format emitted by the pinned SH3 trainer.
 // Reject sparse RGB, compressed PLY, wrong property order and partial writes.
-inline void verifyPly(std::istream &input, uint64_t count) {
+inline void verifyPly(std::istream &input, uint64_t count,
+                      bool classes = false) {
   static_assert(std::endian::native == std::endian::little &&
                 sizeof(float) == 4);
   auto require = [](bool valid) {
@@ -44,12 +45,19 @@ inline void verifyPly(std::istream &input, uint64_t count) {
     property("scale_" + std::to_string(i));
   for (int i = 0; i < 4; i++)
     property("rot_" + std::to_string(i));
+  if (classes)
+    property("class_id");
   require(line() == "end_header");
   std::array<float, 62> v;
   for (uint64_t j = 0; j < count; j++) {
     require(bool(input.read(reinterpret_cast<char *>(v.data()), sizeof(v))));
     for (float x : v)
       require(std::isfinite(x));
+    if (classes) {
+      float id;
+      require(bool(input.read(reinterpret_cast<char *>(&id), sizeof(id))));
+      require(id >= 0 && id <= 255 && id == std::floor(id));
+    }
     double norm = 0;
     for (int i = 58; i < 62; i++)
       norm += double(v[i]) * v[i];

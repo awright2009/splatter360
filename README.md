@@ -1,4 +1,6 @@
-# Splatter360 0.6.5 • Windows development build
+# Splatter360 0.6.6 • Windows development build
+
+[Training comparison with Graphdeco](docs/graphdeco-comparison.md) · [PlyView controls](plyview/README.md)
 
 The desktop package includes [PlyView](plyview/README.md). Run `bin/PlyView.exe scene.ply` or drag a PLY onto the Windows viewer. The Linux X11/GLX viewer also builds independently with `cmake -S plyview -B build/view && cmake --build build/view`. Both share a renderer, camera and PLY loader. The new viewer does not change training.
 

@@ -84,7 +84,8 @@ void buildMenu()
     add(L"&File", 1, {L"&Open PLY...\tO", L"E&xit"});
     add(L"&View", 10,
         {L"Automatic", L"Points", L"Mesh", L"Gaussian splats", L"Directional color", L"Frame scene\tHome",
-         L"Previous camera\tPgUp", L"Next camera\tPgDn"});
+         L"Previous camera\tPgUp", L"Next camera\tPgDn", L"Back one minute\tCtrl+PgUp",
+         L"Forward one minute\tCtrl+PgDn"});
     for (int i : {20, 30})
         add(i == 20 ? L"&Up" : L"&Forward", i, {L"+X", L"-X", L"+Y", L"-Y", L"+Z", L"-Z"});
     add(L"&Handedness", 40, {L"Right-handed", L"Left-handed"});
@@ -112,6 +113,8 @@ void syncMenu()
     enable(14, !viewer.scene.splats.empty());
     enable(16, !viewer.poses.empty());
     enable(17, !viewer.poses.empty());
+    enable(18, !viewer.poses.empty());
+    enable(19, !viewer.poses.empty());
 }
 LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
@@ -175,10 +178,10 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l)
             command(15);
             break;
         case VK_PRIOR:
-            command(16);
+            command((GetKeyState(VK_CONTROL) & 0x8000) ? 18 : 16);
             break;
         case VK_NEXT:
-            command(17);
+            command((GetKeyState(VK_CONTROL) & 0x8000) ? 19 : 17);
             break;
         case VK_ADD:
         case VK_OEM_PLUS:

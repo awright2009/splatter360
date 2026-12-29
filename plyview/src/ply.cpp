@@ -209,39 +209,56 @@ Scene readPly(const filesystem::path &path)
             check(min({x, y, z}) >= 0);
             s.vertices.reserve(min(total, 1000000u));
         }
+        // Splatter360 exports tightly packed little-endian float rows.
+        // Check the payload before reserving memory for multi-million-splat scenes.
+        const bool packed =
+            vertex && !r.ascii && !r.big && endian::native == endian::little &&
+            all_of(e.props.begin(), e.props.end(), [](const Prop &p) { return p.count == Scalar && p.value == F32; });
+        if (packed)
+        {
+            auto start = r.in.tellg();
+            r.in.seekg(0, ios::end);
+            check(start >= 0 && r.in.tellg() - start >= streamoff(total) * streamoff(e.props.size()) * 4);
+            r.in.seekg(start);
+        }
         if (gauss)
         {
-            check(total <= 4000000 && scale[1] >= 0 && scale[2] >= 0 && *min_element(q, q + 4) >= 0);
+            check(total <= 9000000 && scale[1] >= 0 && scale[2] >= 0 && *min_element(q, q + 4) >= 0);
             check((nrest == 0 || nrest == 9 || nrest == 24 || nrest == 45) &&
                   all_of(rest, rest + nrest, [](int i) { return i >= 0; }));
-            s.splats.reserve(min(total, 500000u));
+            s.splats.reserve(packed ? total : min(total, 500000u));
         }
         vector<float> f(e.props.size());
         vector<unsigned> face;
         for (size_t row = 0; row < e.count; ++row)
         {
-            j = 0;
-            for (auto &p : e.props)
+            if (packed)
+                check(bool(r.in.read(reinterpret_cast<char *>(f.data()), streamsize(f.size() * sizeof(float)))));
+            else
             {
-                if (p.count == Scalar)
-                    f[j] = float(r.number(p.value));
-                else
+                j = 0;
+                for (auto &p : e.props)
                 {
-                    unsigned n = r.index(p.count, 1000000);
-                    if (e.name == "face" && (p.name == "vertex_indices" || p.name == "vertex_index"))
-                    {
-                        check(n >= 3 && s.triangles.size() + 3ull * (n - 2) <= 60000000);
-                        face.resize(n);
-                        for (auto &a : face)
-                            a = r.index(p.value, total - 1);
-                        for (unsigned i = 2; i < n; i++)
-                            s.triangles.insert(s.triangles.end(), {face[0], face[i - 1], face[i]});
-                    }
+                    if (p.count == Scalar)
+                        f[j] = float(r.number(p.value));
                     else
-                        for (unsigned i = 0; i < n; i++)
-                            r.number(p.value);
+                    {
+                        unsigned n = r.index(p.count, 1000000);
+                        if (e.name == "face" && (p.name == "vertex_indices" || p.name == "vertex_index"))
+                        {
+                            check(n >= 3 && s.triangles.size() + 3ull * (n - 2) <= 60000000);
+                            face.resize(n);
+                            for (auto &a : face)
+                                a = r.index(p.value, total - 1);
+                            for (unsigned i = 2; i < n; i++)
+                                s.triangles.insert(s.triangles.end(), {face[0], face[i - 1], face[i]});
+                        }
+                        else
+                            for (unsigned i = 0; i < n; i++)
+                                r.number(p.value);
+                    }
+                    ++j;
                 }
-                ++j;
             }
             if (!vertex)
                 continue;

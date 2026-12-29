@@ -214,10 +214,10 @@ struct XApp : Viewer
             action(15);
             break;
         case XK_Page_Up:
-            action(16);
+            action((down.contains(XK_Control_L) || down.contains(XK_Control_R)) ? 18 : 16);
             break;
         case XK_Page_Down:
-            action(17);
+            action((down.contains(XK_Control_L) || down.contains(XK_Control_R)) ? 19 : 17);
             break;
         case XK_equal:
         case XK_plus:

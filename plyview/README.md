@@ -2,6 +2,8 @@
 
 PlyView opens PLY point clouds, polygon meshes and Gaussian splats with directional color through degree 3. Both platforms use the same OpenGL 4.4 renderer, PLY reader and camera. The Windows interface uses WinMain, WGL and glew32. Linux uses X11, GLX and GLEW, including XWayland sessions that provide GLX.
 
+Gaussian PLY files can contain up to 9 million splats, subject to the GPU storage block limit and available memory. Each splat needs a 220-byte shader record plus vertex and sorting buffers.
+
 ## Run
 
 On Windows keep glew32.dll beside PlyView.exe. Press O for the file dialog, drag a PLY onto the viewer or launch `bin\PlyView.exe "scene.ply"` from the unpacked Splatter360 folder.
@@ -18,6 +20,7 @@ On Linux pass a PLY path at launch, for example `./PlyView "/path/to/scene.ply"`
 | Slower or faster travel | [ or ] |
 | Frame scene | Home |
 | Previous or next saved camera | Page Up or Page Down |
+| Nearest camera one minute earlier or later, stopping at either end | Ctrl + Page Up or Ctrl + Page Down |
 
 Windows uses the Up, Forward, Handedness and View menus. Linux also has U and F to cycle signed axes, H to switch handedness, 0 for automatic display, P for points, M for mesh, G for Gaussians, C for directional color and Q to quit. Parallel axes are excluded. Axis changes frame the model. Each frame starts at least 8 ms after the previous frame.
 

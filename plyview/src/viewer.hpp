@@ -90,6 +90,16 @@ struct Viewer
             cam.home(scene.radius);
         if (id == 16 || id == 17)
             jump(indexPose + (id == 16 ? -1 : 1));
+        if ((id == 18 || id == 19) && !poses.empty())
+        {
+            // Camera timestamps can have gaps or irregular sample rates.
+            double target = poses[indexPose].time + (id == 18 ? -60.0 : 60.0);
+            int best = indexPose;
+            for (int i = 0; i < int(poses.size()); ++i)
+                if (std::abs(poses[i].time - target) < std::abs(poses[best].time - target))
+                    best = i;
+            jump(best);
+        }
         if (id >= 20 && id <= 35)
         {
             int u = id < 30 ? id - 20 : (cam.up < 0 ? 2 : cam.up);

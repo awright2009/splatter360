@@ -32,6 +32,29 @@ int main()
     app.jump(-1);
     if (app.cam.left || app.cam.eye.y != 4 || app.cam.up != -1 || app.cam.look().z != -1)
         return 8;
+    for (double t : {5.0, 58.5, 63.0, 119.0})
+        app.poses.push_back({t, {1, 2, 3}, axis(5), axis(2)});
+    app.selectCommand(19);
+    if (app.indexPose != 2)
+        return 10;
+    app.selectCommand(19);
+    app.selectCommand(19);
+    if (app.indexPose != 4)
+        return 11;
+    app.selectCommand(18);
+    app.selectCommand(18);
+    if (app.indexPose != 0)
+        return 12;
+    {
+        std::ofstream stream("packed.ply", std::ios::binary);
+        stream << "ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float z\nproperty float "
+                  "y\nproperty float x\nend_header\n";
+        const float coords[] = {1, 2, 3, 3, 2, 1};
+        stream.write(reinterpret_cast<const char *>(coords), sizeof coords);
+    }
+    auto packed = readPly("packed.ply");
+    if (packed.vertices.size() != 2 || packed.vertices.front().p.x != 1 || packed.vertices.back().p.z != 1)
+        return 9;
     auto p = "sample.ply";
     std::ofstream(p)
         << "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty "

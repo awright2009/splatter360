@@ -182,7 +182,13 @@ static Options parse(const std::vector<std::string> &args) {
       o.fixed = true;
     else if (key == "--nadir")
       num(o.nadir, 0, 70);
-    else if (key == "--seam")
+    else if (key == "--exclude-cone") {
+      if (o.coneRadius)
+        throw Failure(2, "Only one --exclude-cone is supported");
+      num(o.coneYaw, -180, 180);
+      num(o.conePitch, -90, 90);
+      num(o.coneRadius, .01, 45);
+    } else if (key == "--seam")
       num(o.seam, 0, 10);
     else if (key == "--preview-dir") {
       if (!o.preview.empty())
@@ -271,6 +277,8 @@ static Options parse(const std::vector<std::string> &args) {
     o.fps = o.quality == "draft" ? 1 : o.quality == "high" ? 4 : 2;
   if (!o.threads)
     o.threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 32);
+  if (o.coneRadius && (!o.dataset || o.fromRig))
+    throw Failure(2, "--exclude-cone requires a new six-view dataset");
   if (o.globalMapper && o.colmap.empty())
     throw Failure(2, "Global mapping requires --colmap");
   if (!o.colmap.empty() && (!o.dataset || !fs::is_regular_file(o.colmap)))
@@ -292,7 +300,7 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.1 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.2 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -305,7 +313,7 @@ int run(const std::vector<std::string> &a) {
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
              "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
-             "[--seam DEG] | --preview-dir DIR [--start SEC] "
+             "[--exclude-cone YAW PITCH RADIUS] [--seam DEG] | --preview-dir DIR [--start SEC] "
              "[--duration SEC] [--fps N] [--views 6|12] [--view-size N] "
              "[--threads N] [--quality draft|balanced|high]) [--device "
              "auto|cpu|cuda] [--gpu N] [--profile] [--progress-json] "

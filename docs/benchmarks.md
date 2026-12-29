@@ -1,5 +1,7 @@
 # Protocol
 
+[Sequential five-minute trainer comparison and masking tests](motion.md) include a repeat without competing project jobs.
+
 [Five-minute global mapping and accelerated gradients](five-minute.md) covers the 0.6.1 experiments.
 
 [One-minute comparison](minute.md) at 9,000 steps and 200,000 splats

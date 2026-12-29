@@ -1,0 +1,49 @@
+{
+  "clip_seconds": 300,
+  "fps": 2,
+  "view_size": 512,
+  "registered_timestamps": 600,
+  "mapper": "global",
+  "points": 47172,
+  "mean_point_error_px": 0.45951225509857313,
+  "training_views": 3150,
+  "held_out_views": 450,
+  "iterations": 9000,
+  "gaussians": 200000,
+  "device": "RTX 4090",
+  "repetitions": 1,
+  "load": "Sequential. No concurrent project build, solver or trainer. OS, desktop and disk caches uncontrolled.",
+  "Spirula": {
+    "seconds": 212.97970490000444,
+    "base_vram": 1450151936,
+    "peak_device_vram": 1785380864,
+    "peak_rss": 4238573568,
+    "psnr_db": 20.561301912529235,
+    "ssim": 0.5015304595228893,
+    "train_s": 165.16709,
+    "higher_psnr_views": 447,
+    "higher_ssim_views": 447
+  },
+  "CUDA": {
+    "seconds": 41.23415020000539,
+    "base_vram": 1455001600,
+    "peak_device_vram": 5323059200,
+    "peak_rss": 4202905600,
+    "psnr_db": 16.79342379720402,
+    "ssim": 0.47583446711789207,
+    "gpu_ms": [
+      551.4206724790856,
+      1879.383104249835,
+      4281.148702039849,
+      5991.969541026279,
+      4017.1628792113625
+    ],
+    "image_cache": {
+      "bytes": 3303014400,
+      "requested_mib": 4096,
+      "upload_bytes": 3303014400,
+      "uploads": 3150
+    },
+    "train_s": 26.9081534
+  }
+}

@@ -1,4 +1,5 @@
 #include "splatter360/dataset.hpp"
+#include "splatter360/mask.hpp"
 #include <fstream>
 #include <algorithm>
 #include <map>
@@ -89,6 +90,7 @@ void Dataset::finish() {
   };
   Json cameras = Json::array();
   double f = o.width / (2 * tan(50. * pi / 180));
+  ExclusionCone cone(o.coneYaw, o.conePitch, o.coneRadius);
   std::vector<uint8_t> mask(o.width * o.width);
   for (int i = 0; i < 6; ++i) {
     auto r = rig(i, 6, o.width);
@@ -111,9 +113,12 @@ void Dataset::finish() {
         auto d = direction(r, x, y);
         double len = sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
         bool invalid = d.y / len > cos(o.nadir * pi / 180) ||
-                       fabs(d.z) / len < sin(o.seam * pi / 180);
+                       fabs(d.z) / len < sin(o.seam * pi / 180) ||
+                       cone.contains(d, len);
         mask[y * o.width + x] = invalid ? 0 : 255;
       }
+    if (std::none_of(mask.begin(), mask.end(), [](uint8_t v) { return v; }))
+      throw Failure(2, "Mask covers an entire face. Reduce exclusion angles.");
     auto base = root / ("mask" + std::to_string(i) + ".png");
     png(base, o.width, mask.data(), true);
     for (auto &frame : frames) {
@@ -156,6 +161,7 @@ void Dataset::finish() {
                          {"selection", decisions},
                          {"cameras", cameras},
                          {"nadir_deg", o.nadir},
+                         {"exclude_cone_deg", {o.coneYaw, o.conePitch, o.coneRadius}},
                          {"seam_deg", o.seam}});
 }
 } // namespace s360

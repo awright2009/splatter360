@@ -45,6 +45,7 @@ struct Options {
   std::string device = "auto", quality = "balanced";
   bool dataset = false, fixed = false;
   double nadir = 36, seam = 2;
+  double coneYaw = 0, conePitch = 0, coneRadius = 0;
   fs::path colmap, trainer, resume;
   bool fromRig = false, native = false, globalMapper = false;
   int stop = 0;

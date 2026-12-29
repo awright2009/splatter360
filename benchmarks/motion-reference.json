@@ -1,0 +1,98 @@
+{
+  "full_replay": {
+    "original": {
+      "count": 600,
+      "max_gap_s": 0.5005,
+      "median": 0.03229698664264247,
+      "peak_to_median": 11.447989973559052,
+      "jumps_s": [
+        76.009267,
+        76.509767,
+        79.512767,
+        88.021267,
+        88.521767,
+        89.022267
+      ],
+      "reversals_s": [
+        0.5005,
+        1.001,
+        75.008267,
+        75.508767,
+        76.009267,
+        76.509767,
+        79.012267,
+        79.512767
+      ]
+    },
+    "cone62": {
+      "count": 600,
+      "max_gap_s": 0.5005,
+      "median": 0.027028825436865068,
+      "peak_to_median": 6.252798206171469,
+      "jumps_s": [
+        72.505767
+      ],
+      "reversals_s": [
+        0.5005,
+        1.001
+      ]
+    }
+  },
+  "common_mask_psnr": {
+    "all": {
+      "views": 450,
+      "base_db": 17.35265162506962,
+      "masked_db": 17.494757404352516,
+      "higher": 244
+    },
+    "interval": {
+      "views": 36,
+      "base_db": 16.27899499863761,
+      "masked_db": 15.485325060548503,
+      "higher": 13
+    }
+  },
+  "plain_interval": {
+    "registered_frames": 48,
+    "points": 1120,
+    "mean_point_error_px": 0.5831453532698291,
+    "path_diagnostics": {
+      "max_step_scene_units": 2.962448082426132,
+      "median_step_scene_units": 0.33503231542905365,
+      "over_4x_median_pts_us": [
+        87520767,
+        88021267,
+        88521767,
+        89022267,
+        89522767,
+        90023267,
+        90523767,
+        91024267,
+        91524767
+      ],
+      "turn_over_90_deg_pts_us": [
+        72005267,
+        72505767,
+        75008267,
+        75508767,
+        76009267,
+        76509767,
+        81514767,
+        85518767,
+        86019267,
+        87020267
+      ]
+    }
+  },
+  "masked_interval": {
+    "registered_frames": 48,
+    "points": 1350,
+    "mean_point_error_px": 0.49004940143923525,
+    "path_diagnostics": {
+      "max_step_scene_units": 0.31847366944693817,
+      "median_step_scene_units": 0.25004178671314176,
+      "over_4x_median_pts_us": [],
+      "turn_over_90_deg_pts_us": []
+    }
+  }
+}

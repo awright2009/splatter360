@@ -1,7 +1,18 @@
 #include "splatter360/projection.hpp"
+#include "splatter360/mask.hpp"
 #include <array>
 using namespace s360;
 int main() {
+  ExclusionCone cone(12, -48, 26), disabled(0, 0, 0), right(90, 0, 5);
+  auto hit = [&](int cam, int x, int y) {
+    auto d = direction(rig(cam, 6, 512), x, y);
+    return cone.contains(d, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
+  };
+  // The same obstruction straddles the front and down faces.
+  if (!hit(0, 300, 410) || !hit(5, 300, 40) || hit(0, 256, 256) ||
+      hit(2, 300, 410) || disabled.contains({0, 0, 1}, 1) ||
+      !right.contains({2, 0, 0}, 2) || right.contains({-2, 0, 0}, 2))
+    return 5;
   const std::array<Ray, 6> axes = {Ray{0, 0, 1}, {1, 0, 0},  {0, 0, -1},
                                    {-1, 0, 0},   {0, -1, 0}, {0, 1, 0}};
   float center[] = {991.5f, 2943.5f, 4895.5f};

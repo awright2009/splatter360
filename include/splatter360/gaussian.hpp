@@ -54,6 +54,7 @@ struct Range {
 struct Params {
   int n, step, bands;
   float lr;
+  int background = 0;
 };
 struct Engine {
   virtual ~Engine() = default;
@@ -231,14 +232,20 @@ GS float rate(int i, float lr) {
          : i < 14  ? .018f
                    : .0015f;
 }
-GS void update(State &s, Camera c, Screen g, Params a) {
+GS void update(State &s, Camera c, Screen g, Params a, bool fixed = false) {
   float grad[D];
-  adjoint(c, s.p, a.bands, g, grad);
-  s.score += sqrtf(g.x * g.x + g.y * g.y);
-  s.seen++;
+  // Background anchors only learn the constant RGB term. No geometry
+  // or view-dependent gradients are needed on the distant shell.
+  if (fixed)
+    put(grad + 11, g.color * .282094792f);
+  else {
+    adjoint(c, s.p, a.bands, g, grad);
+    s.score += sqrtf(g.x * g.x + g.y * g.y);
+    s.seen++;
+  }
   float correction =
       sqrtf(1 - powf(.999f, float(a.step))) / (1 - powf(.9f, float(a.step)));
-  for (int i = 0; i < 11 + 3 * a.bands; i++) {
+  for (int i = fixed ? 11 : 0; i < (fixed ? 14 : 11 + 3 * a.bands); i++) {
     float x = grad[i];
     s.m[i] = .9f * s.m[i] + .1f * x;
     s.v[i] = .999f * s.v[i] + .001f * x * x;
@@ -246,6 +253,8 @@ GS void update(State &s, Camera c, Screen g, Params a) {
     if (i >= 3 && i <= 5)
       s.p[i] = limit(s.p[i], -10, -.4f);
   }
+  if (fixed)
+    return;
   s.p[10] = limit(s.p[10], -10, 6);
   float norm = 0;
   for (int i = 6; i < 10; i++)

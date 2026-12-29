@@ -163,6 +163,8 @@ static Options parse(const std::vector<std::string> &args) {
       num(o.opacity, .001, .95);
     else if (key == "--trainer")
       o.trainer = fs::u8path(value());
+    else if (key == "--background-splats")
+      num(o.background, 256, 65536);
     else if (key == "--cache-mib")
       num(o.cacheMiB, 1, 18432);
     else if (key == "--iterations")
@@ -259,7 +261,7 @@ static Options parse(const std::vector<std::string> &args) {
     throw Failure(2, "--trainer requires -o");
   if (!o.resume.empty() && !o.fromRig)
     throw Failure(2, "Resume from staged --from-rig input");
-  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop))
+  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop || o.background))
     throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
@@ -300,7 +302,7 @@ static Options parse(const std::vector<std::string> &args) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.2 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.3 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -308,7 +310,7 @@ int run(const std::vector<std::string> &a) {
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
              "[--initial-opacity F] "
-             "[--cache-mib N] [--iterations N] [--max-gaussians N] | --inspect "
+             "[--background-splats N] [--cache-mib N] [--iterations N] [--max-gaussians N] | --inspect "
              "| --dataset-dir "
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "

@@ -103,7 +103,7 @@ struct CPU : Engine {
     }
     for (int i = 0; i < a.n; i++)
       if (box[i].count()) {
-        update(s[i], c, grad[i], a);
+        update(s[i], c, grad[i], a, i < a.background);
         for (int j = 0; j < D; j++)
           if (!std::isfinite(s[i].p[j] + s[i].m[j] + s[i].v[j]))
             throw std::runtime_error("Invalid CPU state");

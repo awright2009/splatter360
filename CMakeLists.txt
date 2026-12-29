@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Splatter360 VERSION 0.6.2 LANGUAGES CXX)
+project(Splatter360 VERSION 0.6.3 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(S360_CUDA "Build the GPU-capable variant" OFF)

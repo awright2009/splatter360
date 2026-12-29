@@ -78,6 +78,16 @@ int main() {
   f(.34f, &g);
   if (fabsf((f(.341f, nullptr) - f(.339f, nullptr)) / .002f - g) > .0002f)
     return 2;
+  State anchor = s[0];
+  Screen adj{};
+  adj.color = {1, -1, 0};
+  adj.x = adj.alpha = 1;
+  update(anchor, c, adj, {1, 1, 16, .001f, 1}, true);
+  for (int j = 0; j < D; ++j)
+    if ((j < 11 || j >= 14) && fabsf(anchor.p[j] - s[0].p[j]) > 1e-6f)
+      return 4;
+  if (!(anchor.p[11] < s[0].p[11] && anchor.p[12] > s[0].p[12]))
+    return 5;
   Screen screen{};
   s[0].p[2] = -1;
   if (project(c, s[0].p, 16, screen).count())

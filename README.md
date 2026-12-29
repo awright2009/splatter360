@@ -1,4 +1,6 @@
-# Splatter360 0.6.2 • Windows development build
+# Splatter360 0.6.3 • Windows development build
+
+Use `--background-splats 16384` for an optional [distant color layer](docs/background.md) on native CPU or CUDA.
 
 Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. Milestone 4 adds [reference Gaussian training](docs/milestone4.md) and verified binary PLY export with a separately installed trainer.
 

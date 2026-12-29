@@ -50,7 +50,7 @@ struct Options {
   bool fromRig = false, native = false, globalMapper = false;
   int stop = 0;
   double opacity = .18;
-  int cacheMiB = 2048;
+  int cacheMiB = 2048, background = 0;
   int iterations = 3000, cap = 200000;
   int gpu = 0, threads = 0, views = 0, width = 0, sfm = 0;
   double start = 0, duration = 0, fps = 0;

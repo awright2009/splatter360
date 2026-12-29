@@ -1,0 +1,60 @@
+{
+  "views": 450,
+  "cap": 200000,
+  "runs": [
+    {
+      "engine": "Spirula",
+      "updates": 9000,
+      "background": null,
+      "seconds": 212.98,
+      "psnr_db": 20.561301912529238,
+      "ssim": 0.5015304595228889
+    },
+    {
+      "engine": "native CUDA",
+      "updates": 9000,
+      "background": 0,
+      "seconds": 41.234,
+      "psnr_db": 16.79342379720403,
+      "ssim": 0.4758344671178924
+    },
+    {
+      "engine": "native CUDA",
+      "updates": 9000,
+      "background": 4096,
+      "seconds": 45.0251436,
+      "psnr_db": 19.097458369367697,
+      "ssim": 0.4974091777954709
+    },
+    {
+      "engine": "native CUDA",
+      "updates": 9000,
+      "background": 16384,
+      "seconds": 44.5117993,
+      "psnr_db": 19.42720069240729,
+      "ssim": 0.497628642339928
+    },
+    {
+      "engine": "native CUDA",
+      "updates": 36000,
+      "background": 0,
+      "seconds": 126.94,
+      "psnr_db": 18.336719139296243,
+      "ssim": 0.4960799935465235
+    },
+    {
+      "engine": "native CUDA",
+      "updates": 36000,
+      "background": 16384,
+      "seconds": 136.842536,
+      "psnr_db": 19.87786110120264,
+      "ssim": 0.5094510817404817
+    }
+  ],
+  "release_repeat": {
+    "updates": 9000,
+    "background": 16384,
+    "seconds": 44.9448986,
+    "psnr_db": 19.356693
+  }
+}

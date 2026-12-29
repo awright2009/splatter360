@@ -67,6 +67,7 @@ struct Scene {
   std::vector<int> train, test;
   V origin{};
   float scale = 1;
+  int background = 0;
   std::vector<V> path;
   std::string identity;
 };
@@ -125,6 +126,33 @@ template <class F> void parallelViews(int count, int threads, F fn) {
   for (auto &failure : failures)
     if (failure)
       std::rethrow_exception(failure);
+}
+// Fibonacci directions give near-uniform coverage without a pole seam.
+// The fixed prefix stays in the exported PLY and counts against the cap.
+void addBackground(Scene &scene, const Options &o) {
+  if (!o.background)
+    return;
+  require(scene.s.size() + o.background <= size_t(o.cap),
+          "Background and sparse seeds exceed --max-gaussians");
+  float extent2 = 1;
+  for (auto &view : scene.views)
+    extent2 = std::max(extent2, dot(view.cam.t, view.cam.t));
+  for (auto &s : scene.s)
+    extent2 = std::max(extent2, dot(triple(s.p), triple(s.p)));
+  float radius = 2.5f * sqrtf(extent2);
+  float scale = logf(radius * .9f * sqrtf(12.566370614f / o.background));
+  scene.background = o.background;
+  scene.s.insert(scene.s.begin(), o.background, State{});
+  for (int i = 0; i < o.background; ++i) {
+    float y = 1 - 2 * (i + .5f) / o.background;
+    float r = radius * sqrtf(1 - y * y);
+    double angle = 2.399963229728653 * i;
+    auto &p = scene.s[i].p;
+    put(p, {r * float(cos(angle)), radius * y, r * float(sin(angle))});
+    p[3] = p[4] = p[5] = scale;
+    p[6] = 1;
+    p[10] = 3;
+  }
 }
 Scene readScene(const fs::path &root, const Options &o) {
   Scene scene;
@@ -271,6 +299,7 @@ Scene readScene(const fs::path &root, const Options &o) {
   });
   for (auto &hash : hashes)
     scene.identity += hash;
+  addBackground(scene, o);
   return scene;
 }
 // On long translations, prevent large free-floating ellipsoids from
@@ -280,7 +309,7 @@ void constrain(Scene &scene, int threads) {
     return;
   auto &s = scene.s;
 #pragma omp parallel for num_threads(threads)
-  for (int i = 0; i < int(s.size()); i++) {
+  for (int i = scene.background; i < int(s.size()); i++) {
     auto &a = s[i];
     V x = triple(a.p);
     float nearest2 = 100;
@@ -303,14 +332,15 @@ void constrain(Scene &scene, int threads) {
 }
 // Split along the largest local axis. Rank by mean screen-position
 // gradient so the capacity limit is independent of COLMAP point order.
-void refine(std::vector<State> &s, int cap) {
-  std::erase_if(s, [](auto &a) {
+void refine(std::vector<State> &s, int cap, int fixed) {
+  auto prune = [](const State &a) {
     return a.p[10] < -5.3f || std::max({a.p[3], a.p[4], a.p[5]}) > -.7f;
-  });
-  require(!s.empty(), "All splats pruned");
-  int n = int(s.size()), add = std::min(cap - n, n / 5);
-  std::vector<int> order(n);
-  std::iota(order.begin(), order.end(), 0);
+  };
+  s.erase(std::remove_if(s.begin() + fixed, s.end(), prune), s.end());
+  require(int(s.size()) > fixed, "All splats pruned");
+  int n = int(s.size()), add = std::min(cap - n, (n - fixed) / 5);
+  std::vector<int> order(n - fixed);
+  std::iota(order.begin(), order.end(), fixed);
   auto score = [&](int i) { return s[i].score / std::max(1.f, s[i].seen); };
   std::partial_sort(order.begin(), order.begin() + add, order.end(),
                     [&](int a, int b) { return score(a) > score(b); });
@@ -376,10 +406,12 @@ void writePly(const Scene &scene, const Options &o) {
   publish(path, o);
 }
 std::string signature(const Scene &scene, const Options &o) {
-  return Json::array({"S360-6-1", scene.identity, o.iterations, o.cap,
-                      o.opacity, scene.scale, scene.origin.x, scene.origin.y,
-                      scene.origin.z})
-      .dump();
+  auto key = Json::array({"S360-6-1", scene.identity, o.iterations, o.cap,
+                          o.opacity, scene.scale, scene.origin.x, scene.origin.y,
+                          scene.origin.z});
+  if (o.background)
+    key.push_back(o.background);
+  return key.dump();
 }
 uint32_t checksum(const Scene &scene, int step) {
   return av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), uint32_t(step),
@@ -407,7 +439,7 @@ int restore(Scene &scene, const Options &o) {
   int step, n;
   require(std::getline(in, header) && header == signature(scene, o) &&
               bool(in >> step >> n) && step > 0 && step <= o.iterations &&
-              n > 0 && n <= o.cap && in.get() == '\n',
+              n > scene.background && n <= o.cap && in.get() == '\n',
           "Incompatible checkpoint");
   scene.s.resize(n);
   uint32_t crc;
@@ -498,13 +530,13 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       }
       engine->draw(order[index],
                    {int(s.size()), step, bands(step),
-                    .0012f * powf(.05f, float(step) / o.iterations)},
+                    .0012f * powf(.05f, float(step) / o.iterations), scene.background},
                    nullptr);
       if (step >= 200 && step % 150 == 50 && step <= o.iterations * .82) {
         auto t = Clock::now();
         engine->save(s);
         constrain(scene, o.threads);
-        refine(s, o.cap);
+        refine(s, o.cap, scene.background);
         engine->load(s);
         densify += ms(t);
       }
@@ -524,6 +556,7 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                    {"iterations", last},
                    {"resumed_at", start},
                    {"gaussians", s.size()},
+                   {"background_splats", scene.background},
                    {"train_ms", ms(train)},
                    {"setup_ms", prep},
                    {"normalization_scale", scene.scale},

@@ -148,7 +148,7 @@ __global__ void optimize(State *s, Camera c, Params a, const Screen *grad,
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < a.n && b[i].count()) {
     State &v = s[i];
-    update(v, c, grad[i], a);
+    update(v, c, grad[i], a, i < a.background);
     for (int j = 0; j < 11 + 3 * a.bands; j++)
       if (!isfinite(v.p[j] + v.m[j] + v.v[j]))
         atomicExch(bad, 1);

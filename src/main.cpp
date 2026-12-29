@@ -344,7 +344,7 @@ static Json maskObjects(const Options &o) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.6 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.7 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {

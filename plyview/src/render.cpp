@@ -223,8 +223,7 @@ void Renderer::draw(const Scene &s, const Camera &c, int w, int h, Mode mode, fl
         temp.resize(n);
         for (unsigned i = 0; i < n; i++)
         {
-            unsigned u = bit_cast<unsigned>(dot(s.vertices[i].p, forward));
-            keys[i] = u ^ (u >> 31 ? 0x80000000u : 0xffffffffu);
+            keys[i] = backToFrontKey(dot(s.vertices[i].p, forward));
             ids[i] = i;
         }
         for (int shift : {0, 16})

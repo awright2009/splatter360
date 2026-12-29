@@ -17,6 +17,11 @@ int main()
                 if (dot(cross(c.look(), c.vertical()), c.right()) * (left ? -1 : 1) < .999f)
                     return 3;
             }
+    // Translating the origin through the scene must preserve blend order.
+    for (float shift : {-32.f, -1.f, 0.f, 1.f, 32.f})
+        for (int i = -5; i <= 5; ++i)
+            if (backToFrontKey(shift + i + 1) >= backToFrontKey(shift + i))
+                return 13;
     Viewer app;
     app.selectCommand(25);
     app.selectCommand(30);

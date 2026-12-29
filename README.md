@@ -1,4 +1,4 @@
-# Splatter360 0.6.6 • Windows development build
+# Splatter360 0.6.7 • Windows development build
 
 [Training comparison with Graphdeco](docs/graphdeco-comparison.md) · [PlyView controls](plyview/README.md)
 

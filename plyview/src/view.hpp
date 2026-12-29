@@ -1,12 +1,21 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Ascending radix order must draw larger depths first, including when
+// centered coordinates straddle zero. Positive values precede all negatives.
+inline unsigned backToFrontKey(float depth)
+{
+    unsigned bits = std::bit_cast<unsigned>(depth);
+    return bits >> 31 ? bits : bits ^ 0x7fffffffu;
+}
 
 struct V
 {

@@ -46,7 +46,11 @@ struct Options {
   bool dataset = false, fixed = false;
   double nadir = 36, seam = 2;
   double coneYaw = 0, conePitch = 0, coneRadius = 0;
-  fs::path colmap, trainer, resume;
+  fs::path colmap, trainer, resume, samModel, samPython;
+  std::vector<std::string> samPrompts;
+  double samThreshold = .5;
+  int samPadding = 4;
+  bool samOptions = false;
   bool fromRig = false, native = false, globalMapper = false;
   int stop = 0;
   double opacity = .18;

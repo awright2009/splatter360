@@ -1,4 +1,4 @@
-# Splatter360 0.6.4 • Windows development build
+# Splatter360 0.6.5 • Windows development build
 
 The desktop package includes [PlyView](plyview/README.md). Run `bin/PlyView.exe scene.ply` or drag a PLY onto the Windows viewer. The Linux X11/GLX viewer also builds independently with `cmake -S plyview -B build/view && cmake --build build/view`. Both share a renderer, camera and PLY loader. The new viewer does not change training.
 
@@ -27,6 +27,8 @@ For long routes, try [global mapping](docs/five-minute.md) if the default increm
 ~~~powershell
 .\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o five.ply --colmap .\colmap421\bin\colmap.exe --mapper global --trainer native --duration 300 --fixed --fps 2 --device cuda --view-size 512 --sfm-size 512 --iterations 9000 --max-gaussians 200000 --cache-mib 4096 --threads 12
 ~~~
+
+[Optional SAM 3 masking](docs/sam3.md) excludes prompted objects per frame using local weights before mapping and training.
 
 Use `--exclude-cone YAW PITCH RADIUS` on a new dataset to mask a rider or camera mount. Values are degrees relative to the camera rig. Positive yaw points right from cam0 and positive pitch points up. For this bicycle recording, try `--exclude-cone 12 -48 26` alongside the existing nadir mask. Inspect the generated mask PNGs for your mounting angle. The option is disabled by default. See [motion experiments](docs/motion.md).
 

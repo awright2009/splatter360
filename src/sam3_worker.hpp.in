@@ -1,0 +1,4 @@
+#pragma once
+namespace s360 {
+inline constexpr char samWorker[] = R"s360py(@SAM3_WORKER@)s360py";
+}

@@ -16,6 +16,7 @@ double runProcess(const Options &o, const fs::path &executable,
                   std::string label, std::string command, int failure) {
   auto begin = Clock::now();
   std::cerr << "Backend " << label << "...\n";
+  const double timeoutMs = label == "sam3" ? 86400000. : 3600000.;
   auto log = o.preview / (label + ".log");
   auto program = fs::absolute(executable);
   int code = -1;
@@ -40,7 +41,7 @@ double runProcess(const Options &o, const fs::path &executable,
     throw Failure(7, "Failed to launch Backend");
   CloseHandle(p.hThread);
   while (WaitForSingleObject(p.hProcess, 200) == WAIT_TIMEOUT) {
-    if (cancelled || ms(begin) > 3600000) {
+    if (cancelled || ms(begin) > timeoutMs) {
       TerminateProcess(p.hProcess, 130);
       WaitForSingleObject(p.hProcess, 5000);
       break;
@@ -83,7 +84,7 @@ double runProcess(const Options &o, const fs::path &executable,
     }
     if (r < 0 && errno != EINTR)
       break;
-    if (cancelled || ms(begin) > 3600000)
+    if (cancelled || ms(begin) > timeoutMs)
       kill(pid, SIGKILL);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }

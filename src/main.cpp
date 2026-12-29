@@ -1,5 +1,6 @@
 #include "splatter360/trainer.hpp"
 #include <cstdlib>
+#include "sam3_worker.hpp"
 #include "splatter360/dataset.hpp"
 #include <algorithm>
 #include <charconv>
@@ -182,7 +183,19 @@ static Options parse(const std::vector<std::string> &args) {
             2, "Only perspective SfM and Ceres are validated in this build");
     } else if (key == "--fixed" || key == "--no-adaptive")
       o.fixed = true;
-    else if (key == "--nadir")
+    else if (key == "--sam3")
+      o.samModel = fs::u8path(value());
+    else if (key == "--sam3-python")
+      o.samPython = fs::u8path(value());
+    else if (key == "--sam3-prompt")
+      o.samPrompts.push_back(value());
+    else if (key == "--sam3-threshold") {
+      o.samOptions = true;
+      num(o.samThreshold, .01, .99);
+    } else if (key == "--sam3-padding") {
+      o.samOptions = true;
+      num(o.samPadding, 0, 32);
+    } else if (key == "--nadir")
       num(o.nadir, 0, 70);
     else if (key == "--exclude-cone") {
       if (o.coneRadius)
@@ -279,6 +292,15 @@ static Options parse(const std::vector<std::string> &args) {
     o.fps = o.quality == "draft" ? 1 : o.quality == "high" ? 4 : 2;
   if (!o.threads)
     o.threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 32);
+  if (!o.samModel.empty()) {
+    if (!o.dataset || o.fromRig || !fs::is_directory(o.samModel))
+      throw Failure(2, "--sam3 requires a local model directory and new dataset");
+    if (!fs::is_regular_file(o.samPython))
+      throw Failure(2, "--sam3 requires --sam3-python pointing to a Python executable");
+    if (o.samPrompts.empty())
+      o.samPrompts = {"person", "bicycle"};
+  } else if (!o.samPython.empty() || !o.samPrompts.empty() || o.samOptions)
+    throw Failure(2, "SAM 3 options require --sam3 MODEL_DIR");
   if (o.coneRadius && (!o.dataset || o.fromRig))
     throw Failure(2, "--exclude-cone requires a new six-view dataset");
   if (o.globalMapper && o.colmap.empty())
@@ -299,10 +321,30 @@ static Options parse(const std::vector<std::string> &args) {
   }
   return o;
 }
+static Json maskObjects(const Options &o) {
+  Json cfg = {{"model", utf8(fs::absolute(o.samModel))},
+              {"device", o.cuda ? "cuda:" + std::to_string(o.gpu) : "cpu"},
+              {"prompts", o.samPrompts}, {"threshold", o.samThreshold},
+              {"padding", o.samPadding}};
+  auto write = [&](const char *name, const std::string &contents) {
+    std::ofstream file(o.preview / name, std::ios::binary);
+    file << contents;
+    file.close();
+    if (!file)
+      throw Failure(7, "Cannot prepare SAM 3 worker");
+  };
+  write("sam3-config.json", cfg.dump());
+  write("sam3_masks.py", samWorker);
+  double elapsed = runProcess(o, o.samPython, "sam3", "-I sam3_masks.py", 7);
+  auto stats = Json::parse(std::ifstream(o.preview / "sam3-result.json"));
+  stats["elapsed_ms"] = elapsed;
+  return stats;
+}
+
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.4 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.6.5 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -315,6 +357,8 @@ int run(const std::vector<std::string> &a) {
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
              "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
+             "[--sam3 MODEL_DIR --sam3-python EXE [--sam3-prompt TEXT] "
+             "[--sam3-threshold N] [--sam3-padding PX]] "
              "[--exclude-cone YAW PITCH RADIUS] [--seam DEG] | --preview-dir DIR [--start SEC] "
              "[--duration SEC] [--fps N] [--views 6|12] [--view-size N] "
              "[--threads N] [--quality draft|balanced|high]) [--device "
@@ -382,6 +426,10 @@ int run(const std::vector<std::string> &a) {
       }
       if (o.dataset)
         result["settings"]["sfm_size"] = o.sfm;
+      if (!o.samModel.empty()) {
+        f.reset();
+        result["sam3"] = maskObjects(o);
+      }
       if (!o.colmap.empty()) {
         f.reset();
         result["sfm"] = reconstruct(o);

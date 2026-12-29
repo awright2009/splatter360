@@ -1,4 +1,6 @@
-# Splatter360 0.6.3 • Windows development build
+# Splatter360 0.6.4 • Windows development build
+
+The desktop package includes [PlyView](plyview/README.md). Run `bin/PlyView.exe scene.ply` or drag a PLY onto the Windows viewer. The Linux X11/GLX viewer also builds independently with `cmake -S plyview -B build/view && cmake --build build/view`. Both share a renderer, camera and PLY loader. The new viewer does not change training.
 
 Use `--background-splats 16384` for an optional [distant color layer](docs/background.md) on native CPU or CUDA.
 
@@ -81,7 +83,9 @@ foreach ($p in 'windows-cpu','windows-cuda') {
 }
 ~~~
 
-For a Git checkout, supply sdk.zip separately using the FFmpeg version and checksum in dependencies.lock.json. Use just windows-cpu without CUDA. Linux presets linux-cpu and linux-cuda require Ninja, C++20, pkg-config and development libraries for FFmpeg 8.1 with CUDA support for hardware decoding. Linux builds have not been tested here.
+The Windows source ZIP includes the GLEW 2.1 SDK subset for the viewer. For a Git build set GLEW_ROOT to the extracted Windows GLEW SDK. Linux needs X11, OpenGL, GLX and GLEW development libraries. Pass `-DS360_PLYVIEW=OFF` to CMake for a headless trainer. The full build installs both programs into bin.
+
+For a Git checkout, supply sdk.zip separately using the FFmpeg version and checksum in dependencies.lock.json. Use just windows-cpu without CUDA. Linux presets linux-cpu and linux-cuda require Ninja, C++20, pkg-config and development libraries for FFmpeg 8.1 with CUDA support for hardware decoding. Only the standalone viewer has been tested on Linux (Ubuntu 24.04 with Mesa).
 
 ## Local integration checks
 

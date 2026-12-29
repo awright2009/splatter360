@@ -12,3 +12,5 @@ The optional [COLMAP 4.2.1 release](https://github.com/colmap/colmap/releases/ta
 ## Native training
 
 CUDA builds use the toolkit's CUB scan and radix sort primitives under the licenses included in NVIDIA CCCL. CPU parallelism uses the compiler OpenMP runtime. No third-party training kernels, model weights or research rasterizer source were copied. Optional development-only comparison tooling uses NumPy and OpenCV.
+
+Windows PlyView uses GLEW 2.1.0. See bin/GLEW-LICENSE.txt in the binary package or third_party/glew/LICENSE.txt in the offline source package. Linux uses the system GLEW library.

@@ -1,0 +1,53 @@
+#include "viewer.hpp"
+#include <fstream>
+int main()
+{
+    for (int u = 0; u < 6; ++u)
+        for (int f = 0; f < 6; ++f)
+            for (bool left : {false, true})
+            {
+                Camera c;
+                c.orient(u, f, left);
+                if (dot(c.vertical(), axis(u)) < .999f || dot(c.look(), c.right()) != 0)
+                    return 1;
+                if (u / 2 != f / 2 && dot(c.look(), axis(f)) < .999f)
+                    return 2;
+                c.yaw = .5f;
+                c.pitch = .8f;
+                if (dot(cross(c.look(), c.vertical()), c.right()) * (left ? -1 : 1) < .999f)
+                    return 3;
+            }
+    Viewer app;
+    app.selectCommand(25);
+    app.selectCommand(30);
+    app.selectCommand(41);
+    app.selectCommand(50);
+    if (!app.cam.left || app.cam.up != 5 || app.cam.forward != 0 || app.cam.scale != 2)
+        return 6;
+    auto start = app.cam.eye;
+    app.travel(0, 0, 1, .04f);
+    if (std::abs(app.cam.eye.z - start.z + .04f) > .00001f)
+        return 7;
+    app.poses.push_back({0, {1, 2, 3}, axis(5), axis(2)});
+    app.jump(-1);
+    if (app.cam.left || app.cam.eye.y != 4 || app.cam.up != -1 || app.cam.look().z != -1)
+        return 8;
+    auto p = "sample.ply";
+    std::ofstream(p)
+        << "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty "
+           "uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int "
+           "vertex_indices\nend_header\n0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n";
+    auto s = readPly(p);
+    if (s.triangles.size() != 3 || s.vertices[0].color.x != 1)
+        return 4;
+    std::ofstream("broken.ply") << "ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty "
+                                   "float y\nproperty float z\nend_header\n";
+    try
+    {
+        readPly("broken.ply");
+        return 5;
+    }
+    catch (const std::exception &)
+    {
+    }
+}

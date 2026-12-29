@@ -64,6 +64,7 @@ void decode(const fs::path &path, int w, std::vector<Pixel> &data, bool mask) {
   }
 }
 struct Scene {
+  std::vector<Exposure> exposure;
   std::vector<State> s;
   std::vector<View> views;
   std::vector<std::string> names;
@@ -336,8 +337,11 @@ void constrain(Scene &scene, int threads) {
 }
 // Split along the largest local axis. Rank by mean screen-position
 // gradient so the capacity limit is independent of COLMAP point order.
-void refine(std::vector<State> &s, int cap, int fixed) {
-  auto prune = [](const State &a) {
+void refine(std::vector<State> &s, int cap, int fixed, bool enhanced) {
+  auto prune = [enhanced](const State &a) {
+    if (enhanced && a.maxRadius > .16f && a.seen >= 2 &&
+        a.mass < .5f * a.seen && (!a.diverse || a.p[10] < -3))
+      return true;
     return a.p[10] < -5.3f || std::max({a.p[3], a.p[4], a.p[5]}) > -.7f;
   };
   s.erase(std::remove_if(s.begin() + fixed, s.end(), prune), s.end());
@@ -345,7 +349,11 @@ void refine(std::vector<State> &s, int cap, int fixed) {
   int n = int(s.size()), add = std::min(cap - n, (n - fixed) / 5);
   std::vector<int> order(n - fixed);
   std::iota(order.begin(), order.end(), fixed);
-  auto score = [&](int i) { return s[i].score / std::max(1.f, s[i].seen); };
+  auto score = [&](int i) {
+    if (enhanced && !s[i].diverse)
+      return 0.f;
+    return s[i].score / std::max(1.f, s[i].seen);
+  };
   std::partial_sort(order.begin(), order.begin() + add, order.end(),
                     [&](int a, int b) { return score(a) > score(b); });
   s.reserve(n + add);
@@ -363,14 +371,17 @@ void refine(std::vector<State> &s, int cap, int fixed) {
       put(a.p, triple(a.p) - delta);
       a.p[3 + dim] -= .43f;
       b.p[3 + dim] -= .43f;
+      a.updates = 0;
       std::fill_n(a.m, D, 0.f);
       std::fill_n(a.v, D, 0.f);
     }
     a.p[10] = b.p[10] = logf(sqrtf(1 + expf(a.p[10])) - 1);
     s.push_back(b);
   }
-  for (auto &a : s)
-    a.score = a.seen = 0;
+  for (auto &a : s) {
+    a.score = a.seen = a.mass = a.maxRadius = 0;
+    a.diverse = a.firstView = 0;
+  }
 }
 int writePly(const Scene &scene, const Options &o, const Geometry &geometry) {
   std::vector<V> normals;
@@ -433,17 +444,22 @@ int writePly(const Scene &scene, const Options &o, const Geometry &geometry) {
   return count;
 }
 std::string signature(const Scene &scene, const Options &o) {
-  auto key = Json::array({"S360-6-1", scene.identity, o.iterations, o.cap,
-                          o.opacity, scene.scale, scene.origin.x, scene.origin.y,
-                          scene.origin.z});
+  auto key =
+      Json::array({"S360-7-0", o.enhanced, o.resetInterval, scene.identity,
+                   o.iterations, o.cap, o.opacity, scene.scale, scene.origin.x,
+                   scene.origin.y, scene.origin.z});
   if (o.background)
     key.push_back(o.background);
-  if (o.geometry) key.push_back("geometry-v1");
+  if (o.geometry)
+    key.push_back(Json::array({"geometry-v2", o.depthLoss}));
   return key.dump();
 }
 uint32_t checksum(const Scene &scene, int step) {
-  return av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), uint32_t(step),
-                reinterpret_cast<const uint8_t *>(scene.s.data()),
+  auto table = av_crc_get_table(AV_CRC_32_IEEE_LE);
+  auto crc = av_crc(table, uint32_t(step),
+                    reinterpret_cast<const uint8_t *>(scene.exposure.data()),
+                    scene.exposure.size() * sizeof(Exposure));
+  return av_crc(table, crc, reinterpret_cast<const uint8_t *>(scene.s.data()),
                 scene.s.size() * sizeof(State));
 }
 // Counter-based shuffle: the epoch and seed determine the complete permutation.
@@ -453,6 +469,8 @@ void checkpoint(const Scene &scene, int step, const Options &o) {
   std::ofstream out(temp, std::ios::binary);
   out << signature(scene, o) << '\n' << step << " " << scene.s.size() << '\n';
   out.write((char *)scene.s.data(), scene.s.size() * sizeof(State));
+  out.write((char *)scene.exposure.data(),
+            scene.exposure.size() * sizeof(Exposure));
   uint32_t crc = checksum(scene, step);
   out.write((char *)&crc, sizeof(crc));
   out.close();
@@ -472,6 +490,8 @@ int restore(Scene &scene, const Options &o) {
   scene.s.resize(n);
   uint32_t crc;
   require(in.read((char *)scene.s.data(), n * sizeof(State)) &&
+              in.read((char *)scene.exposure.data(),
+                      scene.exposure.size() * sizeof(Exposure)) &&
               in.read((char *)&crc, sizeof(crc)) &&
               crc == checksum(scene, step) && in.peek() == EOF,
           "Invalid checkpoint checksum or length");
@@ -492,7 +512,8 @@ Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
     int nBatch = std::min(batch, int(scene.test.size()) - base);
     std::vector<std::vector<V>> images(nBatch);
     for (int j = 0; j < nBatch; j++)
-      e.draw(scene.test[base + j], {int(scene.s.size()), step, bands(step), 0},
+      e.draw(scene.test[base + j],
+             {int(scene.s.size()), step, bands(step), 0, 0, 0, 1, o.enhanced},
              &images[j]);
     parallelViews(nBatch, nBatch, [&](int jView) {
       int index = base + jView;
@@ -534,14 +555,15 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
     // training buffers. User paths travel as JSON, never as shell text.
     auto worker = [&](const std::string &name, const char *source,
                       const fs::path &model, const fs::path &dir) {
-      Json args = Json::array({utf8(fs::absolute(rig)), utf8(fs::absolute(dir)),
-                               "--model", utf8(fs::absolute(model)), "--device",
-                               o.cuda ? (name == "depth" ? "cuda:" : "") +
-                                            std::to_string(o.gpu)
-                                      : "cpu"});
+      Json args = Json::array(
+          {utf8(fs::absolute(rig)), utf8(fs::absolute(dir)), "--model",
+           utf8(fs::absolute(model)), "--device",
+           o.cuda ? (name == "depth" ? "cuda:" : "") + std::to_string(o.gpu)
+                  : "cpu"});
       std::ofstream script(o.preview / (name + ".py"), std::ios::binary);
       script << "import sys, json\nsys.argv = [sys.argv[0]] + json.load(open('"
-             << name << "-args.json', encoding='utf8'))\n" << source;
+             << name << "-args.json', encoding='utf8'))\n"
+             << source;
       script.close();
       std::ofstream config(o.preview / (name + "-args.json"), std::ios::binary);
       config << args.dump();
@@ -606,6 +628,14 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       require(geometry.metricMaps > 0,
               "No outdoor maps agree with sparse depths");
     }
+    if (o.depthLoss > 0) {
+      static_assert(priorSide == Geometry::side);
+      for (auto &map : geometry.maps) {
+        auto &v = scene.views.at(map.view - scene.views.data());
+        v.depth.assign(map.inverse.begin(), map.inverse.end());
+      }
+    }
+    scene.exposure.resize(scene.views.size());
     int start = restore(scene, o);
     std::unique_ptr<Engine> engine;
 #ifdef S360_CUDA
@@ -633,15 +663,31 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       }
       engine->draw(order[index],
                    {int(s.size()), step, bands(step),
-                    .0012f * powf(.05f, float(step) / o.iterations), scene.background},
+                    .0012f * powf(.05f, float(step) / o.iterations),
+                    scene.background,
+                    float(o.depthLoss) * powf(.1f, float(step) / o.iterations),
+                    1, o.enhanced, order[index], scene.exposure[order[index]]},
                    nullptr);
+      if (o.enhanced) {
+        scene.exposure[order[index]] = engine->fitted;
+        if (o.resetInterval && step % o.resetInterval == 0 &&
+            step <= o.iterations * .65) {
+          engine->save(s);
+          for (int i = scene.background; i < int(s.size()); ++i)
+            if (s[i].p[10] > -4.59512f) {
+              s[i].p[10] = -4.59512f;
+              s[i].m[10] = s[i].v[10] = 0;
+            }
+          engine->load(s);
+        }
+      }
       if (step >= 200 && step % 150 == 50 && step <= o.iterations * .82) {
         auto t = Clock::now();
         engine->save(s);
         constrain(scene, o.threads);
         if (o.geometry && (step - 200) % 600 == 0)
           geometry.apply(s, scene.background, o.threads, step >= 800);
-        refine(s, o.cap, scene.background);
+        refine(s, o.cap, scene.background, o.enhanced);
         engine->load(s);
         densify += ms(t);
       }
@@ -669,6 +715,8 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                    {"densify_ms", densify},
                    {"checkpoint_ms", io},
                    {"peak_intersections", engine->peakPairs},
+                   {"enhanced", o.enhanced},
+                   {"reset_interval", o.enhanced ? o.resetInterval : 0},
                    {"training_views", scene.train.size()},
                    {"held_out_views", scene.test.size()},
                    {"paused", last < o.iterations}};
@@ -680,7 +728,8 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                                {"upload_bytes", engine->uploadBytes}};
     }
     if (o.geometry)
-      result["geometry"] = {{"anchors", geometry.anchors},
+      result["geometry"] = {{"depth_loss_initial", o.depthLoss},
+                            {"anchors", geometry.anchors},
                             {"training_maps", geometry.maps.size()},
                             {"metric_maps", geometry.metricMaps},
                             {"metric_cells", geometry.metricCells},
@@ -702,6 +751,19 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
         require(fingerprint(dest) == fingerprint(table),
                 "Conflicting output class table");
       }
+      // Camera origins in the exact coordinate frame written to the PLY.
+      std::ofstream poses(o.work / "camera-centers.csv");
+      poses << "image,x,y,z\n" << std::setprecision(10);
+      for (size_t i = 0; i < scene.views.size(); i++) {
+        auto &c = scene.views[i].cam;
+        auto center =
+            scene.origin -
+            (c.r[0] * c.t.x + c.r[1] * c.t.y + c.r[2] * c.t.z) * scene.scale;
+        poses << scene.names[i] << ',' << center.x << ',' << center.y << ','
+              << center.z << '\n';
+      }
+      poses.close();
+      require(bool(poses), "Cannot write camera centers");
       int normalCount = writePly(scene, o, geometry);
       if (o.geometry)
         result["geometry"]["normals"] = normalCount;

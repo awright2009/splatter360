@@ -7,19 +7,19 @@ Camera c{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {.1f, -.03f, .2f}, 33, 16, 16, 32};
 V dl{.51f, -.37f, .62f};
 float sample(State a, State b, float *deriv = nullptr) {
   Screen x, y, g{};
-  project(c, a.p, 16, x);
-  project(c, b.p, 16, y);
+  project(c, a.p, 16, x, true);
+  project(c, b.p, 16, y, true);
   Ray r;
   r.hit<false>(x, 18.5f, 15.5f, {}, {}, g);
   r.hit<false>(y, 18.5f, 15.5f, {}, {}, g);
   if (deriv) {
     Ray t;
-    t.hit<true>(x, 18.5f, 15.5f, r.rgb, dl, g);
+    t.hit<true>(x, 18.5f, 15.5f, r.rgb, dl, g, r.depth, .67f);
     adjoint(c, a.p, 16, g, deriv);
-    t.hit<true>(y, 18.5f, 15.5f, r.rgb, dl, g);
+    t.hit<true>(y, 18.5f, 15.5f, r.rgb, dl, g, r.depth, .67f);
     adjoint(c, b.p, 16, g, deriv + D);
   }
-  return dot(dl, r.rgb);
+  return dot(dl, r.rgb) + .67f * r.depth;
 }
 void normalize(State &a) {
   float n = 0;
@@ -38,6 +38,53 @@ float loss(Moments m, float l1) {
 }
 } // namespace
 int main() {
+  {
+    // Irregular mask and clipped corners exercise the adjoint of each filter.
+    constexpr int w = 9, N = w * w;
+    Pixel p[N]{};
+    V im[N]{}, center[N], rows[N], grad[N]{};
+    Exposure e;
+    e.gain[0] = 1.09f;
+    e.bias[0] = -.03f;
+    for (int i = 0; i < N; i++) {
+      p[i].m = i % 7 != 3;
+      p[i].r = uint8_t(i * 67);
+      im[i].x = .17f + .007f * i;
+    }
+    auto objective = [&]() {
+      double total = 0;
+      Moments r[N];
+      for (int i = 0; i < N; i++)
+        r[i] = rowStats(i, w, p, im, 0, e);
+      for (int i = 0; i < N; i++) {
+        center[i] = columnStats(i, w, p, r);
+        if (!p[i].m)
+          continue;
+        Moments m;
+        for (int j = -5; j <= 5; j++)
+          if (i + j * w >= 0 && i + j * w < N)
+            combine(m, r[i + j * w], gaussian(j));
+        total += .8 * fabs(predicted(im[i], e, 0) - channel(p[i], 0)) +
+                 .2 * loss(m, 0) / (.1 * m.n);
+      }
+      return total;
+    };
+    objective();
+    for (int i = 0; i < N; i++)
+      rows[i] = filter(i, w, center, false);
+    for (int i = 0; i < N; i++)
+      photoGrad(i, w, p, im, grad, rows, 0, e, 1);
+    for (int i : {0, 3, 12, 40, 80}) {
+      float prev = im[i].x;
+      im[i].x = prev + .001f;
+      double a = objective();
+      im[i].x = prev - .001f;
+      double b = objective();
+      im[i].x = prev;
+      if (fabs((a - b) / .002 - grad[i].x) > .003)
+        return 9;
+    }
+  }
   State s[2]{};
   int i = 0;
   for (auto &a : s) {
@@ -78,6 +125,12 @@ int main() {
   f(.34f, &g);
   if (fabsf((f(.341f, nullptr) - f(.339f, nullptr)) / .002f - g) > .0002f)
     return 2;
+  float prior[priorSide * priorSide]{};
+  prior[0] = 2;
+  if (depthGradient(1, prior, 0, 0, 256, .1f) != -.05f ||
+      depthGradient(3, prior, 0, 0, 256, .1f) != .05f ||
+      depthGradient(1, prior, 255, 255, 256, .1f) != 0)
+    return 6;
   State anchor = s[0];
   Screen adj{};
   adj.color = {1, -1, 0};

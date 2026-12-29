@@ -19,12 +19,13 @@ struct CPU : Engine {
     Camera c = v.cam;
     int w = c.w, n = (w + 15) / 16;
     std::vector<V> image(w * w), loss(w * w);
+    std::vector<float> depth(w * w), derivative(w * w);
     std::vector<Screen> scr(a.n), grad(a.n);
     std::vector<std::vector<int>> tiles(n * n);
     std::vector<Box> box(a.n);
     uint64_t pairs = 0;
     for (int i = 0; i < a.n; i++) {
-      auto b = box[i] = project(c, s[i].p, a.bands, scr[i]);
+      auto b = box[i] = project(c, s[i].p, a.bands, scr[i], a.enhanced);
       pairs += b.count();
       if (pairs > 16000000)
         throw std::runtime_error("Tile budget exceeded");
@@ -49,7 +50,7 @@ struct CPU : Engine {
               if (!pass)
                 ray.hit<false>(scr[id], x + .5f, y + .5f, {}, {}, g);
               else if (ray.hit<true>(scr[id], x + .5f, y + .5f, image[i],
-                                     loss[i], g)) {
+                                     loss[i], g, depth[i], derivative[i])) {
                 auto &o = grad[id];
                 add(o.x, g.x);
                 add(o.y, g.y);
@@ -57,6 +58,8 @@ struct CPU : Engine {
                 add(o.b, g.b);
                 add(o.c, g.c);
                 add(o.alpha, g.alpha);
+                add(o.inverse, g.inverse);
+                add(o.mass, g.mass);
                 add(o.color.x, g.color.x);
                 add(o.color.y, g.color.y);
                 add(o.color.z, g.color.z);
@@ -65,7 +68,7 @@ struct CPU : Engine {
                 break;
             }
             if (!pass)
-              image[i] = ray.rgb;
+              image[i] = ray.rgb, depth[i] = ray.depth;
           }
       }
       if (render) {
@@ -78,6 +81,38 @@ struct CPU : Engine {
       for (auto p : v.pixels)
         valid += bool(p.m);
       float inv = 1.f / (3 * std::max(1, valid));
+      if (!v.depth.empty())
+        for (int i = 0; i < w * w; i++)
+          if (v.pixels[i].m)
+            derivative[i] = depthGradient(depth[i], v.depth.data(), i % w,
+                                          i / w, w, 3 * inv * a.depthWeight);
+      if (a.enhanced) {
+        int size = w * w;
+        std::vector<Moments> rows(size);
+        std::vector<V> center(size), horizontal(size);
+        fitted = a.exposure;
+        auto p = v.pixels.data();
+        for (int h = 0; h < 3; h++) {
+          fitChannel(fitted, h, sampleChannel(image.data(), p, size, h, 0, 1));
+#pragma omp parallel num_threads(threads)
+          {
+#pragma omp for
+            for (int i = 0; i < size; ++i)
+              rows[i] = rowStats(i, w, p, image.data(), h, a.exposure);
+#pragma omp for
+            for (int i = 0; i < size; ++i)
+              center[i] = columnStats(i, w, p, rows.data());
+#pragma omp for
+            for (int i = 0; i < size; ++i)
+              horizontal[i] = filter(i, w, center.data(), false);
+#pragma omp for
+            for (int i = 0; i < size; ++i)
+              photoGrad(i, w, p, image.data(), loss.data(), horizontal.data(),
+                        h, a.exposure, inv);
+          }
+        }
+        continue;
+      }
       int blocks = (w + 7) / 8;
 #pragma omp parallel for num_threads(threads)
       for (int b = 0; b < blocks * blocks; b++) {
@@ -103,7 +138,7 @@ struct CPU : Engine {
     }
     for (int i = 0; i < a.n; i++)
       if (box[i].count()) {
-        update(s[i], c, grad[i], a, i < a.background);
+        update(s[i], c, grad[i], a, i < a.background, &scr[i]);
         for (int j = 0; j < D; j++)
           if (!std::isfinite(s[i].p[j] + s[i].m[j] + s[i].v[j]))
             throw std::runtime_error("Invalid CPU state");

@@ -2,7 +2,9 @@
 
 This is a source comparison with the authors’ [3D Gaussian Splatting paper](https://arxiv.org/abs/2308.04079) and [maintained implementation](https://github.com/graphdeco-inria/gaussian-splatting). The experiment below changes one part of Splatter360. It does not benchmark the upstream executable.
 
-## Where the trainers differ
+For the new optional training paths and fresh measurements, see [0.7 training](training70.md).
+
+## Where the trainers differed in the original baseline
 
 | Stage | Graphdeco | Splatter360 native path |
 |---|---|---|

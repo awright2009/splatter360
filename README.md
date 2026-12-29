@@ -1,4 +1,6 @@
-# Splatter360 0.6.8 • Windows development build
+# Splatter360 0.7.0 • Windows development build
+
+[0.7 training settings and comparison](docs/training70.md) · [GPS, UTC, IMU and georeferencing](docs/telemetry.md)
 
 External models are opt-in. Download your own weights and enable them with --sam3, --depth-anything or --yolo. Native training works without Python or model downloads.
 

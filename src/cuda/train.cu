@@ -40,7 +40,7 @@ __global__ void projectAll(const State *s, Camera c, Params a, Screen *out,
                            Box *box, uint64_t *counts) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < a.n) {
-    Box b = project(c, s[i].p, a.bands, out[i]);
+    Box b = project(c, s[i].p, a.bands, out[i], a.enhanced);
     box[i] = b;
     counts[i] = b.count();
   }
@@ -70,8 +70,8 @@ __global__ void ranges(const uint64_t *key, int n, Range *r) {
 }
 template <bool Back>
 __global__ void raster(const Screen *screen, const int *ids, const Range *range,
-                       int w, int tiles, V *image, const V *loss,
-                       Screen *grad) {
+                       int w, int tiles, V *image, const V *loss, Screen *grad,
+                       float *depth, const float *derivative) {
   __shared__ Screen batch[256];
   __shared__ int index[256];
   int t = threadIdx.x, tile = blockIdx.x;
@@ -82,9 +82,14 @@ __global__ void raster(const Screen *screen, const int *ids, const Range *range,
   Ray ray;
   bool valid = x < w && y < w;
   V ref{}, dl{};
+  float z = 0, dz = 0;
   if (Back && valid) {
     ref = image[i];
     dl = loss[i];
+    if (depth) {
+      z = depth[i];
+      dz = derivative[i];
+    }
   }
   for (int base = r.start; base < r.end; base += 256) {
     if (!__syncthreads_count(valid && ray.T > .0001f))
@@ -100,7 +105,8 @@ __global__ void raster(const Screen *screen, const int *ids, const Range *range,
       if (!__any_sync(0xffffffff, live))
         break;
       Screen g{};
-      bool hit = live && ray.hit<Back>(batch[j], x + .5f, y + .5f, ref, dl, g);
+      bool hit =
+          live && ray.hit<Back>(batch[j], x + .5f, y + .5f, ref, dl, g, z, dz);
       if (Back && __any_sync(0xffffffff, hit)) {
         accumulate(grad + index[j], g);
       }
@@ -108,6 +114,31 @@ __global__ void raster(const Screen *screen, const int *ids, const Range *range,
   }
   if (!Back && valid)
     image[i] = ray.rgb;
+  if (!Back && valid && depth)
+    depth[i] = ray.depth;
+}
+__global__ void compact(const Pixel *src, Pixel *dst, int w, int stride) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= w * w)
+    return;
+  unsigned r = 0, g = 0, b = 0, m = 255;
+  for (int dy = 0; dy < stride; ++dy)
+    for (int dx = 0; dx < stride; ++dx) {
+      Pixel p = src[(i / w * stride + dy) * w * stride + i % w * stride + dx];
+      r += p.r;
+      g += p.g;
+      b += p.b;
+      m &= p.m;
+    }
+  unsigned n = stride * stride;
+  dst[i] = {(unsigned char)((r + n / 2) / n), (unsigned char)((g + n / 2) / n),
+            (unsigned char)((b + n / 2) / n), (unsigned char)m};
+}
+__global__ void depthLoss(const Pixel *p, const float *z, float *grad,
+                          const float *prior, int w, float gain) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < w * w)
+    grad[i] = p[i].m ? depthGradient(z[i], prior, i % w, i / w, w, gain) : 0;
 }
 __device__ float sum64(float a) {
   __shared__ float partial[2];
@@ -143,12 +174,60 @@ __global__ void objective(const Pixel *truth, const V *image, V *loss, int w,
   if (inside)
     loss[i] = {d[0], d[1], d[2]};
 }
+__global__ void fit(const V *image, const Pixel *truth, int n, Exposure e,
+                    Exposure *out) {
+  __shared__ float scratch[6 * 128];
+  int t = threadIdx.x;
+  for (int h = 0; h < 3; h++) {
+    Moments m = sampleChannel(image, truth, n, h, t, 128);
+    for (int k = 64; k; k /= 2) {
+      if (t >= k && t < 2 * k) {
+        int i = (t - k) * 6;
+        scratch[i] = m.n;
+        scratch[i + 1] = m.x;
+        scratch[i + 2] = m.y;
+        scratch[i + 3] = m.xx;
+        scratch[i + 4] = m.xy;
+      }
+      __syncthreads();
+      if (t < k) {
+        int i = t * 6;
+        m.n += scratch[i];
+        m.x += scratch[i + 1];
+        m.y += scratch[i + 2];
+        m.xx += scratch[i + 3];
+        m.xy += scratch[i + 4];
+      }
+      __syncthreads();
+    }
+    if (t == 0)
+      fitChannel(e, h, m);
+  }
+  if (t == 0)
+    *out = e;
+}
+template <int Pass>
+__global__ void photo(const Pixel *p, const V *image, V *loss, int w, int h,
+                      Exposure e, float norm, Moments *rows, V *center,
+                      V *horizontal) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= w * w)
+    return;
+  if constexpr (Pass == 0)
+    rows[i] = rowStats(i, w, p, image, h, e);
+  if constexpr (Pass == 1)
+    center[i] = columnStats(i, w, p, rows);
+  if constexpr (Pass == 2)
+    horizontal[i] = filter(i, w, center, false);
+  if constexpr (Pass == 3)
+    photoGrad(i, w, p, image, loss, horizontal, h, e, norm);
+}
 __global__ void optimize(State *s, Camera c, Params a, const Screen *grad,
-                         const Box *b, int *bad) {
+                         const Box *b, int *bad, const Screen *screen) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < a.n && b[i].count()) {
     State &v = s[i];
-    update(v, c, grad[i], a, i < a.background);
+    update(v, c, grad[i], a, i < a.background, &screen[i]);
     for (int j = 0; j < 11 + 3 * a.bands; j++)
       if (!isfinite(v.p[j] + v.m[j] + v.v[j]))
         atomicExch(bad, 1);
@@ -163,8 +242,11 @@ struct GPU : Engine {
   Buffer<int> id, order, bad;
   Buffer<unsigned char> scratch;
   Buffer<Range> range;
-  Buffer<V> image, loss;
-  Buffer<Pixel> data;
+  Buffer<V> image, loss, center, horizontal;
+  Buffer<Moments> rows;
+  Buffer<Exposure> exposure;
+  Buffer<Pixel> data, small;
+  Buffer<float> depth, derivative, prior;
   std::vector<float> inv;
   // The host owns packed RGB/mask images. Only training targets visit
   // device memory. Reuse one pinned staging page after each completed draw.
@@ -267,6 +349,14 @@ struct GPU : Engine {
     Camera c = views[idx].cam;
     int n = a.n, w = c.w, tiles = (w + 15) / 16, blocks = (n + 127) / 128;
     int pix = w * w;
+    const auto &targetDepth = views[idx].depth;
+    bool regularize = !render && !targetDepth.empty() && a.depthWeight > 0;
+    if (regularize) {
+      depth.reserve(pix);
+      derivative.reserve(pix);
+      prior.upload(targetDepth.data(), targetDepth.size());
+    }
+    float *z = regularize ? depth.p : nullptr;
     screen.reserve(n);
     grad.reserve(n);
     box.reserve(n);
@@ -310,7 +400,8 @@ struct GPU : Engine {
     }
     events[2].mark();
     raster<false><<<tiles * tiles, 256>>>(screen.p, order.p, range.p, w, tiles,
-                                          image.p, nullptr, nullptr);
+                                          image.p, nullptr, nullptr, z,
+                                          nullptr);
     if (render) {
       render->resize(pix);
       image.read(render->data(), pix);
@@ -318,16 +409,49 @@ struct GPU : Engine {
     }
     events[3].mark();
     ck(cudaStreamWaitEvent(nullptr, copy.ready, 0));
-    objective<<<dim3((w + 7) / 8, (w + 7) / 8), 64>>>(truth, image.p, loss.p, w,
-                                                      inv[idx]);
+    float norm = inv[idx] * a.stride * a.stride;
+    if (a.stride > 1) {
+      small.reserve(pix);
+      compact<<<(pix + 255) / 256, 256>>>(truth, small.p, w, a.stride);
+      truth = small.p;
+    }
+    if (z)
+      depthLoss<<<(pix + 255) / 256, 256>>>(truth, z, derivative.p, prior.p, w,
+                                            3 * norm * a.depthWeight);
+    if (a.enhanced) {
+      center.reserve(pix);
+      horizontal.reserve(pix);
+      rows.reserve(pix);
+      exposure.reserve(1);
+      fit<<<1, 128>>>(image.p, truth, pix, a.exposure, exposure.p);
+      for (int h = 0; h < 3; h++) {
+        photo<0><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
+                                             a.exposure, norm, rows.p, center.p,
+                                             horizontal.p);
+        photo<1><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
+                                             a.exposure, norm, rows.p, center.p,
+                                             horizontal.p);
+        photo<2><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
+                                             a.exposure, norm, rows.p, center.p,
+                                             horizontal.p);
+        photo<3><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
+                                             a.exposure, norm, rows.p, center.p,
+                                             horizontal.p);
+      }
+    } else
+      objective<<<dim3((w + 7) / 8, (w + 7) / 8), 64>>>(truth, image.p, loss.p,
+                                                        w, norm);
     ck(cudaMemset(grad.p, 0, n * sizeof(Screen)));
     raster<true><<<tiles * tiles, 256>>>(screen.p, order.p, range.p, w, tiles,
-                                         image.p, loss.p, grad.p);
+                                         image.p, loss.p, grad.p, z,
+                                         derivative.p);
     events[4].mark();
-    optimize<<<blocks, 128>>>(state.p, c, a, grad.p, box.p, bad.p);
+    optimize<<<blocks, 128>>>(state.p, c, a, grad.p, box.p, bad.p, screen.p);
     events[5].mark();
     ck(cudaGetLastError());
     ck(cudaEventSynchronize(events[5].e));
+    if (a.enhanced)
+      exposure.read(&fitted, 1);
     for (int i = 0; i < 5; i++) {
       float dt;
       ck(cudaEventElapsedTime(&dt, events[i].e, events[i + 1].e));

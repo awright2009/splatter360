@@ -160,7 +160,15 @@ static Options parse(const std::vector<std::string> &args) {
       o.resume = fs::u8path(value());
     else if (key == "--stop-after")
       num(o.stop, 1, 1000000);
-    else if (key == "--depth-anything")
+    else if (key == "--enhanced")
+      o.enhanced = true;
+    else if (key == "--reset-interval") {
+      num(o.resetInterval, 0, 1000000);
+      o.enhanced = true;
+    } else if (key == "--depth-loss") {
+      num(o.depthLoss, 0, 1);
+      o.geometry = true;
+    } else if (key == "--depth-anything")
       o.depthModel = fs::u8path(value());
     else if (key == "--yolo")
       o.labelModel = fs::u8path(value());
@@ -232,6 +240,10 @@ static Options parse(const std::vector<std::string> &args) {
       num(o.views, 6, 12);
     else if (key == "--view-size")
       num(o.width, 32, 4096);
+    else if (key == "--imu")
+      o.imu = true;
+    else if (key == "--gps")
+      o.gps = true;
     else if (key == "--inspect")
       o.inspect = true;
     else if (key == "--device")
@@ -293,16 +305,20 @@ static Options parse(const std::vector<std::string> &args) {
     if (!o.depthModel.empty()) {
       if (!o.depthDir.empty())
         throw Failure(2, "Choose --depth-anything or cached --depth-dir");
-      for (auto name : {"config.json", "preprocessor_config.json", "model.safetensors"})
+      for (auto name :
+           {"config.json", "preprocessor_config.json", "model.safetensors"})
         if (!fs::is_regular_file(o.depthModel / name))
-          throw Failure(2, "--depth-anything needs a local Metric Outdoor Large snapshot");
+          throw Failure(
+              2,
+              "--depth-anything needs a local Metric Outdoor Large snapshot");
       o.depthDir = o.preview / "depth";
       o.geometry = true;
     }
     if (!o.labelModel.empty()) {
       if (!o.classesDir.empty())
         throw Failure(2, "Choose --yolo or cached --classes-dir");
-      if (!fs::is_regular_file(o.labelModel) || o.labelModel.extension() != ".pt")
+      if (!fs::is_regular_file(o.labelModel) ||
+          o.labelModel.extension() != ".pt")
         throw Failure(2, "--yolo needs local segmentation weights (.pt)");
       o.classesDir = o.preview / "labels";
     }
@@ -312,7 +328,9 @@ static Options parse(const std::vector<std::string> &args) {
     throw Failure(2, "--model-python requires --depth-anything or --yolo");
   if (!o.classesDir.empty() && o.depthDir.empty())
     throw Failure(2, "Class labels require --depth-anything or --depth-dir");
-  if (!o.native && (o.fromRig || !o.resume.empty() || o.stop || o.background || o.geometry))
+
+  if (!o.native && (o.enhanced || o.fromRig || !o.resume.empty() || o.stop ||
+                    o.background || o.geometry))
     throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
@@ -332,9 +350,11 @@ static Options parse(const std::vector<std::string> &args) {
     o.threads = std::clamp(int(std::thread::hardware_concurrency()), 1, 32);
   if (!o.samModel.empty()) {
     if (!o.dataset || o.fromRig || !fs::is_directory(o.samModel))
-      throw Failure(2, "--sam3 requires a local model directory and new dataset");
+      throw Failure(2,
+                    "--sam3 requires a local model directory and new dataset");
     if (!fs::is_regular_file(o.samPython))
-      throw Failure(2, "--sam3 requires --sam3-python pointing to a Python executable");
+      throw Failure(
+          2, "--sam3 requires --sam3-python pointing to a Python executable");
     if (o.samPrompts.empty())
       o.samPrompts = {"person", "bicycle"};
   } else if (!o.samPython.empty() || !o.samPrompts.empty() || o.samOptions)
@@ -357,12 +377,15 @@ static Options parse(const std::vector<std::string> &args) {
     if (fs::exists(o.preview) && !fs::is_empty(o.preview))
       throw Failure(2, "Dataset directory must be empty");
   }
+  if ((o.gps || o.imu) && (o.fromRig || o.work.empty()))
+    throw Failure(2, "--gps and --imu require a video and work directory");
   return o;
 }
 static Json maskObjects(const Options &o) {
   Json cfg = {{"model", utf8(fs::absolute(o.samModel))},
               {"device", o.cuda ? "cuda:" + std::to_string(o.gpu) : "cpu"},
-              {"prompts", o.samPrompts}, {"threshold", o.samThreshold},
+              {"prompts", o.samPrompts},
+              {"threshold", o.samThreshold},
               {"padding", o.samPadding}};
   auto write = [&](const char *name, const std::string &contents) {
     std::ofstream file(o.preview / name, std::ios::binary);
@@ -382,27 +405,33 @@ static Json maskObjects(const Options &o) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.6.8 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.7.0 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
-             "[--geometry] [--depth-anything LOCAL_DIR | --depth-dir DIR] "
-             "[--yolo LOCAL_SEG.pt | --classes-dir DIR] [--model-python EXE] [--initial-opacity F] "
-             "[--background-splats N] [--cache-mib N] [--iterations N] [--max-gaussians N] | --inspect "
+             "[--geometry] [--depth-loss WEIGHT] [--enhanced] "
+             "[--reset-interval N] [--depth-anything LOCAL_DIR | --depth-dir "
+             "DIR] "
+             "[--yolo LOCAL_SEG.pt | --classes-dir DIR] [--model-python EXE] "
+             "[--initial-opacity F] "
+             "[--background-splats N] [--cache-mib N] [--iterations N] "
+             "[--max-gaussians N] | --inspect "
              "| --dataset-dir "
              "DIR "
              "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
-             "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] [--ba ceres] [--nadir DEG] "
+             "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] "
+             "[--ba ceres] [--nadir DEG] "
              "[--sam3 MODEL_DIR --sam3-python EXE [--sam3-prompt TEXT] "
              "[--sam3-threshold N] [--sam3-padding PX]] "
-             "[--exclude-cone YAW PITCH RADIUS] [--seam DEG] | --preview-dir DIR [--start SEC] "
+             "[--exclude-cone YAW PITCH RADIUS] [--seam DEG] | --preview-dir "
+             "DIR [--start SEC] "
              "[--duration SEC] [--fps N] [--views 6|12] [--view-size N] "
              "[--threads N] [--quality draft|balanced|high]) [--device "
              "auto|cpu|cuda] [--gpu N] [--profile] [--progress-json] "
-             "[--work-dir DIR] [--overwrite] [--verbose]\n";
+             "[--work-dir DIR] [--gps] [--imu] [--overwrite] [--verbose]\n";
       return 0;
     }
     auto begin = Clock::now();
@@ -463,6 +492,10 @@ int run(const std::vector<std::string> &a) {
           result["preview"] = preview(*f, o, ids);
         }
       }
+      if (o.gps)
+        result["gps"] = exportTrack(o, true);
+      if (o.imu)
+        result["imu"] = exportTrack(o, false);
       if (o.dataset)
         result["settings"]["sfm_size"] = o.sfm;
       if (!o.samModel.empty()) {

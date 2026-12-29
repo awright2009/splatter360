@@ -55,13 +55,16 @@ struct Options {
   int stop = 0;
   fs::path depthDir, classesDir, depthModel, labelModel, modelPython;
   bool geometry = false;
+  double depthLoss = .025;
+  bool enhanced = false;
+  int resetInterval = 3000;
   double opacity = .18;
   int cacheMiB = 2048, background = 0;
   int iterations = 3000, cap = 200000;
   int gpu = 0, threads = 0, views = 0, width = 0, sfm = 0;
   double start = 0, duration = 0, fps = 0;
-  bool inspect = false, profile = false, overwrite = false, verbose = false,
-       progress = false, cuda = false;
+  bool imu = false, gps = false, inspect = false, profile = false,
+       overwrite = false, verbose = false, progress = false, cuda = false;
 };
 struct Close {
   void operator()(AVFormatContext *p) const { avformat_close_input(&p); }
@@ -77,6 +80,7 @@ struct IVideoFormat {
 };
 Input openVideo(const Options &);
 Json inspect(const AVFormatContext &);
+Json exportTrack(const Options &, bool gps);
 Json preview(AVFormatContext &, const Options &, std::vector<int>);
 Json hardware(Options &);
 } // namespace s360

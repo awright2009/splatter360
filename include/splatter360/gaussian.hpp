@@ -68,6 +68,8 @@ struct Params {
   bool enhanced = false;
   int view = 0;
   Exposure exposure{};
+  bool gaussian = false, fitExposure = false;
+  float confidence = 1;
 };
 struct Engine {
   virtual ~Engine() = default;
@@ -392,6 +394,15 @@ GS Moments rowStats(int i, int w, const Pixel *truth, const V *image, int h,
   }
   return m;
 }
+GS V coefficients(Moments m) {
+  float u = m.x / m.n, v = m.y / m.n, A = 2 * u * v + .0001f,
+        B = 2 * (m.xy / m.n - u * v) + .0009f, C = u * u + v * v + .0001f,
+        E = (m.xx + m.yy) / m.n - u * u - v * v + .0009f;
+  float s = A * B / (C * E);
+  return V{(v * B - A * v) / (C * E) - s * (u / C - u / E), -s / E,
+           A / (C * E)} *
+         (2 / m.n);
+}
 // At each center dSSIM/dx_j = K_j * (c0 + c1*x_j + c2*y_j).
 GS V columnStats(int i, int w, const Pixel *truth, const Moments *rows) {
   if (!truth[i].m)
@@ -400,13 +411,7 @@ GS V columnStats(int i, int w, const Pixel *truth, const Moments *rows) {
   for (int d = -5; d <= 5; d++)
     if (i + d * w >= 0 && i + d * w < w * w)
       combine(m, rows[i + d * w], gaussian(d));
-  float u = m.x / m.n, v = m.y / m.n, A = 2 * u * v + .0001f,
-        B = 2 * (m.xy / m.n - u * v) + .0009f, C = u * u + v * v + .0001f,
-        E = (m.xx + m.yy) / m.n - u * u - v * v + .0009f;
-  float s = A * B / (C * E);
-  return V{(v * B - A * v) / (C * E) - s * (u / C - u / E), -s / E,
-           A / (C * E)} *
-         (2 / m.n);
+  return coefficients(m);
 }
 GS V filter(int i, int w, const V *src, bool vertical) {
   int pos = vertical ? i / w : i % w;
@@ -416,15 +421,17 @@ GS V filter(int i, int w, const V *src, bool vertical) {
       sum = sum + src[i + d * (vertical ? w : 1)] * gaussian(d);
   return sum;
 }
+GS float photoDerivative(float x, float y, V coeff, float scale) {
+  return scale * (.8f * ((x > y) - (x < y)) -
+                  .2f * (coeff.x + x * coeff.y + y * coeff.z));
+}
 GS void photoGrad(int i, int w, const Pixel *truth, const V *image, V *loss,
                   const V *rows, int h, Exposure e, float inv) {
   float grad = 0;
   if (truth[i].m) {
     V coeff = filter(i, w, rows, true);
     float x = predicted(image[i], e, h), y = channel(truth[i], h);
-    grad = inv * e.gain[h] *
-           (.8f * ((x > y) - (x < y)) -
-            .2f * (coeff.x + x * coeff.y + y * coeff.z));
+    grad = photoDerivative(x, y, coeff, inv * e.gain[h]);
   }
   if (h == 0)
     loss[i].x = grad;

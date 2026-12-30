@@ -1,5 +1,6 @@
 #include "splatter360/app.hpp"
 #include "splatter360/gpmf.hpp"
+#include "splatter360/motion.hpp"
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
@@ -138,5 +139,82 @@ Json exportTrack(const Options &o, bool positions) {
     fs::remove(tmp, ec);
     throw;
   }
+}
+MotionPrior readMotion(const Options &o) {
+  MotionPrior prior;
+  if (!o.sensors)
+    return prior;
+  auto paths = o.sensorVideos;
+  if (!o.fromRig)
+    paths.push_back(o.input);
+  double offset = 0;
+  for (auto &path : paths) {
+    Options source;
+    source.input = path;
+    auto f = openVideo(source);
+    if (f->duration <= 0)
+      throw Failure(4, "Missing sensor video duration");
+    int id = -1;
+    for (unsigned j = 0; j < f->nb_streams; j++) {
+      auto st = f->streams[j];
+      if (st->codecpar->codec_tag == MKTAG('g', 'p', 'm', 'd'))
+        id = int(j);
+      else
+        st->discard = AVDISCARD_ALL;
+    }
+    if (id >= 0) {
+      auto del = [](AVPacket *p) { av_packet_free(&p); };
+      std::unique_ptr<AVPacket, decltype(del)> p(av_packet_alloc(), del);
+      if (!p)
+        throw Failure(7, "Motion packet allocation failed");
+      double unit = av_q2d(f->streams[id]->time_base);
+      int rc;
+      while ((rc = av_read_frame(f.get(), p.get())) >= 0) {
+        if (p->stream_index == id && p->pts != AV_NOPTS_VALUE &&
+            p->duration > 0) {
+          auto time = [&](int i, int count) {
+            return offset +
+                   (double(p->pts) + double(i) * p->duration / count) * unit;
+          };
+          auto speed = [&](const gps::Sample &s) {
+            prior.addSpeed(time(s.index, s.count), s.value[3], s.value[7],
+                           int(s.value[8]));
+          };
+          auto gyro = [&](const gps::Motion &m) {
+            if (m.key != "GYRO" || m.size != 6)
+              return;
+            for (int i = 0; i < m.count; i++) {
+              double norm = 0;
+              std::array<float, 3> raw{};
+              for (int j = 0; j < 3; j++) {
+                double x =
+                    int16_t(gps::u16(m.data + 6 * i + 2 * j)) / double(m.scale);
+                raw[j] = float(x);
+                norm += x * x;
+              }
+              prior.addGyro(time(i, m.count), norm);
+              if (o.gyroAlign && m.axes == "ZXY" && norm < 1600)
+                prior.rates.push_back(
+                    {time(i, m.count), {raw[1], raw[0], raw[2]}});
+            }
+          };
+          for (bool positions : {true, false}) {
+            try {
+              gps::parse(p->data, p->size, speed, gyro, positions);
+            } catch (const std::runtime_error &) {
+              if (o.fromRig)
+                throw;
+              return {};
+            }
+          }
+        }
+        av_packet_unref(p.get());
+      }
+      if (rc != AVERROR_EOF)
+        throw Failure(4, "Motion stream read error");
+    }
+    offset += f->duration / 1e6;
+  }
+  return prior;
 }
 } // namespace s360

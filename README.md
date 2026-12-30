@@ -1,4 +1,6 @@
-# Splatter360 0.7.0 • Windows development build
+# Splatter360 0.7.1 • Windows development build
+
+[0.7.1 options, experiments, PlyReduce and PlyTiles](docs/training71.md)
 
 [0.7 training settings and comparison](docs/training70.md) · [GPS, UTC, IMU and georeferencing](docs/telemetry.md)
 

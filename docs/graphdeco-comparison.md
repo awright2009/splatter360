@@ -2,7 +2,9 @@
 
 This is a source comparison with the authors’ [3D Gaussian Splatting paper](https://arxiv.org/abs/2308.04079) and [maintained implementation](https://github.com/graphdeco-inria/gaussian-splatting). The experiment below changes one part of Splatter360. It does not benchmark the upstream executable.
 
-For the new optional training paths and fresh measurements, see [0.7 training](training70.md).
+## Current implementation
+
+The [0.7.1 experiments](training71.md) compare seven native configurations. The [0.7 trainer](training70.md) added inverse-depth gradients, exposure fitting, opacity resets and sparse optimizer updates. The independent SSIM option now uses the reference window size and loss weights with mask normalization. The paper preset tests three-neighbor sizing, progressive resolution and SH timing. Differences remain in camera staging, scene normalization, per-view exposure fitting, masked losses, capacity limits, depth sampling and pruning. The historical results below describe earlier builds.
 
 ## Where the trainers differed in the original baseline
 

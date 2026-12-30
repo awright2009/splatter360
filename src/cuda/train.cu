@@ -151,7 +151,7 @@ __device__ float sum64(float a) {
   return partial[0] + partial[1];
 }
 __global__ void objective(const Pixel *truth, const V *image, V *loss, int w,
-                          float inv) {
+                          float inv, Exposure e) {
   int t = threadIdx.x, x = blockIdx.x * 8 + t % 8, y = blockIdx.y * 8 + t / 8,
       i = y * w + x;
   bool inside = x < w && y < w;
@@ -159,7 +159,7 @@ __global__ void objective(const Pixel *truth, const V *image, V *loss, int w,
   V a = inside ? image[i] : V{};
   float d[3];
   for (int j = 0; j < 3; j++) {
-    float u = channel(a, j), v = channel(p, j);
+    float u = predicted(a, e, j), v = channel(p, j);
     Moments m;
     if (p.m)
       m.add(u, v);
@@ -169,7 +169,7 @@ __global__ void objective(const Pixel *truth, const V *image, V *loss, int w,
     m.xx = sum64(m.xx);
     m.xy = sum64(m.xy);
     m.yy = sum64(m.yy);
-    d[j] = p.m ? inv * m.derivative(u, v) : 0;
+    d[j] = p.m ? inv * e.gain[j] * m.derivative(u, v) : 0;
   }
   if (inside)
     loss[i] = {d[0], d[1], d[2]};
@@ -206,22 +206,7 @@ __global__ void fit(const V *image, const Pixel *truth, int n, Exposure e,
   if (t == 0)
     *out = e;
 }
-template <int Pass>
-__global__ void photo(const Pixel *p, const V *image, V *loss, int w, int h,
-                      Exposure e, float norm, Moments *rows, V *center,
-                      V *horizontal) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= w * w)
-    return;
-  if constexpr (Pass == 0)
-    rows[i] = rowStats(i, w, p, image, h, e);
-  if constexpr (Pass == 1)
-    center[i] = columnStats(i, w, p, rows);
-  if constexpr (Pass == 2)
-    horizontal[i] = filter(i, w, center, false);
-  if constexpr (Pass == 3)
-    photoGrad(i, w, p, image, loss, horizontal, h, e, norm);
-}
+#include "ssim.cuh"
 __global__ void optimize(State *s, Camera c, Params a, const Screen *grad,
                          const Box *b, int *bad, const Screen *screen) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -242,8 +227,7 @@ struct GPU : Engine {
   Buffer<int> id, order, bad;
   Buffer<unsigned char> scratch;
   Buffer<Range> range;
-  Buffer<V> image, loss, center, horizontal;
-  Buffer<Moments> rows;
+  Buffer<V> image, loss, center;
   Buffer<Exposure> exposure;
   Buffer<Pixel> data, small;
   Buffer<float> depth, derivative, prior;
@@ -347,6 +331,10 @@ struct GPU : Engine {
   } events[6];
   void draw(int idx, Params a, std::vector<V> *render) override {
     Camera c = views[idx].cam;
+    c.w/=a.stride;
+    c.f/=a.stride;
+    c.cx/=a.stride;
+    c.cy/=a.stride;
     int n = a.n, w = c.w, tiles = (w + 15) / 16, blocks = (n + 127) / 128;
     int pix = w * w;
     const auto &targetDepth = views[idx].depth;
@@ -409,7 +397,7 @@ struct GPU : Engine {
     }
     events[3].mark();
     ck(cudaStreamWaitEvent(nullptr, copy.ready, 0));
-    float norm = inv[idx] * a.stride * a.stride;
+    float norm = a.confidence * inv[idx] * a.stride * a.stride;
     if (a.stride > 1) {
       small.reserve(pix);
       compact<<<(pix + 255) / 256, 256>>>(truth, small.p, w, a.stride);
@@ -418,29 +406,16 @@ struct GPU : Engine {
     if (z)
       depthLoss<<<(pix + 255) / 256, 256>>>(truth, z, derivative.p, prior.p, w,
                                             3 * norm * a.depthWeight);
-    if (a.enhanced) {
-      center.reserve(pix);
-      horizontal.reserve(pix);
-      rows.reserve(pix);
+    if (a.fitExposure) {
       exposure.reserve(1);
       fit<<<1, 128>>>(image.p, truth, pix, a.exposure, exposure.p);
-      for (int h = 0; h < 3; h++) {
-        photo<0><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
-                                             a.exposure, norm, rows.p, center.p,
-                                             horizontal.p);
-        photo<1><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
-                                             a.exposure, norm, rows.p, center.p,
-                                             horizontal.p);
-        photo<2><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
-                                             a.exposure, norm, rows.p, center.p,
-                                             horizontal.p);
-        photo<3><<<(pix + 255) / 256, 256>>>(truth, image.p, loss.p, w, h,
-                                             a.exposure, norm, rows.p, center.p,
-                                             horizontal.p);
-      }
+    }
+    if (a.gaussian) {
+      center.reserve(pix);
+      gaussianLoss(truth, image.p, loss.p, center.p, w, a.exposure, norm);
     } else
       objective<<<dim3((w + 7) / 8, (w + 7) / 8), 64>>>(truth, image.p, loss.p,
-                                                        w, norm);
+                                                        w, norm, a.exposure);
     ck(cudaMemset(grad.p, 0, n * sizeof(Screen)));
     raster<true><<<tiles * tiles, 256>>>(screen.p, order.p, range.p, w, tiles,
                                          image.p, loss.p, grad.p, z,
@@ -450,7 +425,7 @@ struct GPU : Engine {
     events[5].mark();
     ck(cudaGetLastError());
     ck(cudaEventSynchronize(events[5].e));
-    if (a.enhanced)
+    if (a.fitExposure)
       exposure.read(&fitted, 1);
     for (int i = 0; i < 5; i++) {
       float dt;

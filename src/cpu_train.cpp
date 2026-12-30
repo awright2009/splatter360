@@ -80,20 +80,23 @@ struct CPU : Engine {
       int valid = 0;
       for (auto p : v.pixels)
         valid += bool(p.m);
-      float inv = 1.f / (3 * std::max(1, valid));
+      float inv = a.confidence / (3 * std::max(1, valid));
       if (!v.depth.empty())
         for (int i = 0; i < w * w; i++)
           if (v.pixels[i].m)
             derivative[i] = depthGradient(depth[i], v.depth.data(), i % w,
                                           i / w, w, 3 * inv * a.depthWeight);
-      if (a.enhanced) {
+      auto p = v.pixels.data();
+      if (a.fitExposure) {
+        fitted = a.exposure;
+        for (int h = 0; h < 3; h++)
+          fitChannel(fitted, h, sampleChannel(image.data(), p, w * w, h, 0, 1));
+      }
+      if (a.gaussian) {
         int size = w * w;
         std::vector<Moments> rows(size);
         std::vector<V> center(size), horizontal(size);
-        fitted = a.exposure;
-        auto p = v.pixels.data();
         for (int h = 0; h < 3; h++) {
-          fitChannel(fitted, h, sampleChannel(image.data(), p, size, h, 0, 1));
 #pragma omp parallel num_threads(threads)
           {
 #pragma omp for
@@ -125,11 +128,12 @@ struct CPU : Engine {
               continue;
             float d[3];
             for (int h = 0; h < 3; h++) {
-              float u = channel(image[i], h), t = channel(v.pixels[i], h);
+              float u = predicted(image[i], a.exposure, h),
+                    t = channel(v.pixels[i], h);
               if (!k)
                 m[h].add(u, t);
               else
-                d[h] = inv * m[h].derivative(u, t);
+                d[h] = inv * a.exposure.gain[h] * m[h].derivative(u, t);
             }
             if (k)
               loss[i] = {d[0], d[1], d[2]};

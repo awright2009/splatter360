@@ -1,7 +1,22 @@
 #include "splatter360/gpmf.hpp"
 #include <vector>
+#include "splatter360/motion.hpp"
 using namespace s360::gps;
 int main() {
+  s360::MotionPrior prior;
+  if (prior.weight(0) != 1)
+    return 10;
+  for (int j = 0; j < 20; j++)
+    prior.addGyro(j * .001, .25);
+  float rotation = prior.weight(0);
+  prior.addSpeed(0, 7., 2., 0);
+  prior.addSpeed(0, 7., 20., 3);
+  if (rotation >= 1 || prior.weight(0) != rotation)
+    return 11;
+  prior.addSpeed(0, 7., 2., 3);
+  if (prior.weight(0) >= rotation || prior.weight(1) != 1)
+    return 12;
+
   std::vector<uint8_t> v;
   auto tag = [&](const char *s, int kind, int size, int count) {
     v.insert(v.end(), s, s + 4);

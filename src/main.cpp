@@ -160,6 +160,18 @@ static Options parse(const std::vector<std::string> &args) {
       o.resume = fs::u8path(value());
     else if (key == "--stop-after")
       num(o.stop, 1, 1000000);
+    else if (key == "--paper-schedule")
+      o.paper = true;
+    else if (key == "--gyro-align")
+      o.gyroAlign = o.sensors = true;
+    else if (key == "--motion")
+      o.sensors = true;
+    else if (key == "--sensor-video")
+      o.sensorVideos.push_back(fs::u8path(value()));
+    else if (key == "--ssim")
+      o.gaussian = true;
+    else if (key == "--exposure")
+      o.exposure = true;
     else if (key == "--enhanced")
       o.enhanced = true;
     else if (key == "--reset-interval") {
@@ -187,6 +199,8 @@ static Options parse(const std::vector<std::string> &args) {
       o.trainer = fs::u8path(value());
     else if (key == "--background-splats")
       num(o.background, 256, 65536);
+    else if (key == "--host-cache-mib")
+      num(o.hostMiB, 1, 262144);
     else if (key == "--cache-mib")
       num(o.cacheMiB, 1, 18432);
     else if (key == "--iterations")
@@ -329,8 +343,17 @@ static Options parse(const std::vector<std::string> &args) {
   if (!o.classesDir.empty() && o.depthDir.empty())
     throw Failure(2, "Class labels require --depth-anything or --depth-dir");
 
-  if (!o.native && (o.enhanced || o.fromRig || !o.resume.empty() || o.stop ||
-                    o.background || o.geometry))
+  if (!o.sensorVideos.empty()) {
+    if (!o.fromRig)
+      throw Failure(2, "--sensor-video requires --from-rig");
+    o.sensors = true;
+  } else if (o.fromRig && o.sensors)
+    throw Failure(2, "Specify --sensor-video for a staged rig");
+  if (o.enhanced)
+    o.gaussian = o.exposure = true;
+  if (!o.native &&
+      (o.paper || o.sensors || o.gaussian || o.exposure || o.enhanced ||
+       o.fromRig || !o.resume.empty() || o.stop || o.background || o.geometry))
     throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
@@ -405,19 +428,22 @@ static Json maskObjects(const Options &o) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.7.0 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.7.1 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
-             "[--geometry] [--depth-loss WEIGHT] [--enhanced] "
+             "[--geometry] [--depth-loss WEIGHT] [--enhanced] [--ssim] "
+             "[--exposure] [--paper-schedule] [--motion] [--gyro-align] "
+             "[--sensor-video FILE] "
              "[--reset-interval N] [--depth-anything LOCAL_DIR | --depth-dir "
              "DIR] "
              "[--yolo LOCAL_SEG.pt | --classes-dir DIR] [--model-python EXE] "
              "[--initial-opacity F] "
-             "[--background-splats N] [--cache-mib N] [--iterations N] "
+             "[--background-splats N] [--cache-mib N] [--host-cache-mib N] "
+             "[--iterations N] "
              "[--max-gaussians N] | --inspect "
              "| --dataset-dir "
              "DIR "

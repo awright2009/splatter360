@@ -2,8 +2,10 @@
 #include "splatter360/gaussian.hpp"
 #include "splatter360/geometry.hpp"
 #include "model_workers.hpp"
+
 #include "splatter360/dataset.hpp"
 #include "splatter360/ply.hpp"
+#include "splatter360/motion.hpp"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -18,6 +20,7 @@ extern "C" {
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include "gyro_align.hpp"
 namespace s360 {
 namespace {
 using namespace gs;
@@ -65,6 +68,8 @@ void decode(const fs::path &path, int w, std::vector<Pixel> &data, bool mask) {
 }
 struct Scene {
   std::vector<Exposure> exposure;
+  std::vector<float> confidence;
+  std::vector<int> capture;
   std::vector<State> s;
   std::vector<View> views;
   std::vector<std::string> names;
@@ -94,22 +99,28 @@ void build(It l, It r, int j = 0) {
   build(l, mid, j + 1);
   build(mid + 1, r, j + 1);
 }
-void nearest(It l, It r, const State &q, float &best, int j = 0) {
+void nearest(It l, It r, const State &q, std::array<float, 3> &best,
+             int j = 0) {
   if (l == r)
     return;
   auto mid = l + (r - l) / 2;
   V d = triple(mid->p) - triple(q.p);
   float dist = dot(d, d);
-  if (dist > 0)
-    best = std::min(best, dist);
+  if (dist > 0 && dist < best[2]) {
+    best[2] = dist;
+    if (best[2] < best[1])
+      std::swap(best[1], best[2]);
+    if (best[1] < best[0])
+      std::swap(best[0], best[1]);
+  }
   float delta = coord(q, j) - coord(*mid, j);
   if (delta < 0) {
     nearest(l, mid, q, best, j + 1);
-    if (delta * delta < best)
+    if (delta * delta < best[2])
       nearest(mid + 1, r, q, best, j + 1);
   } else {
     nearest(mid + 1, r, q, best, j + 1);
-    if (delta * delta < best)
+    if (delta * delta < best[2])
       nearest(l, mid, q, best, j + 1);
   }
 }
@@ -209,6 +220,7 @@ Scene readScene(const fs::path &root, const Options &o) {
   std::map<int, V> centers;
   std::vector<std::string> paths;
   std::map<std::string, bool> split;
+  std::map<std::string, int> captures;
   while (record(imgs, line)) {
     int id, cam;
     float q;
@@ -236,13 +248,18 @@ Scene readScene(const fs::path &root, const Options &o) {
     auto stamp = name.substr(eval ? 10 : 11);
     require(split.emplace(stamp, eval).first->second == eval,
             "Timestamp leakage");
+    // Overlapping cube faces at one timestamp provide no additional baseline.
+    scene.capture.push_back(
+        captures.emplace(stamp, int(captures.size())).first->second);
     (eval ? scene.test : scene.train).push_back(int(paths.size()));
     paths.push_back(name);
     scene.views.push_back({c, {}, eval});
     require(bool(std::getline(imgs, line)), "Missing observation line");
   }
   require(!scene.train.empty() && !scene.test.empty() &&
-              uint64_t(w) * w * paths.size() <= 1200000000,
+              uint64_t(w) * w * paths.size() <=
+                  (o.hostMiB ? (uint64_t(o.hostMiB) << 20) / sizeof(Pixel)
+                             : 1200000000ULL),
           "Missing split or image cache too large");
   scene.origin = scene.origin * (1.f / paths.size());
   std::vector<float> ds;
@@ -283,9 +300,11 @@ Scene readScene(const fs::path &root, const Options &o) {
     put(a.p, (triple(a.p) - scene.origin) * (1 / scene.scale));
   build(s.begin(), s.end());
   for (auto &a : s) {
-    float d = .01f;
-    nearest(s.begin(), s.end(), a, d);
-    a.p[3] = a.p[4] = a.p[5] = logf(limit(sqrtf(d) * .8f, .0005f, .08f));
+    std::array<float, 3> nn{.01f, .01f, .01f};
+    nearest(s.begin(), s.end(), a, nn);
+    float d = o.paper ? (nn[0] + nn[1] + nn[2]) / 3 : nn[0];
+    a.p[3] = a.p[4] = a.p[5] =
+        logf(limit(sqrtf(d) * (o.paper ? 1.f : .8f), .0005f, .08f));
   }
   std::vector<std::string> hashes(paths.size());
   parallelViews(int(paths.size()), std::min(12, o.threads), [&](int i) {
@@ -444,10 +463,13 @@ int writePly(const Scene &scene, const Options &o, const Geometry &geometry) {
   return count;
 }
 std::string signature(const Scene &scene, const Options &o) {
-  auto key =
-      Json::array({"S360-7-0", o.enhanced, o.resetInterval, scene.identity,
-                   o.iterations, o.cap, o.opacity, scene.scale, scene.origin.x,
-                   scene.origin.y, scene.origin.z});
+  auto key = Json::array(
+      {"S360-7-1b", o.paper, o.gyroAlign, o.gaussian, o.exposure,
+       av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), 0,
+              reinterpret_cast<const uint8_t *>(scene.confidence.data()),
+              scene.confidence.size() * sizeof(float)),
+       o.enhanced, o.resetInterval, scene.identity, o.iterations, o.cap,
+       o.opacity, scene.scale, scene.origin.x, scene.origin.y, scene.origin.z});
   if (o.background)
     key.push_back(o.background);
   if (o.geometry)
@@ -502,8 +524,51 @@ int restore(Scene &scene, const Options &o) {
   }
   return step;
 }
+// Full-resolution held-out metric, with a bounded 11-row rolling cache.
+// Use the same rounded RGB bytes as PSNR, including in the reference build.
+double structural(const std::vector<uint8_t> &rgb, const View &view) {
+  int w = view.cam.w;
+  std::vector<Moments> cache(11 * w);
+  double total = 0;
+  int64_t count = 0;
+  for (int h = 0; h < 3; h++) {
+    for (int y = -5; y < w; y++) {
+      int row = y + 5;
+      if (row < w) {
+        for (int x = 0; x < w; x++) {
+          Moments m;
+          for (int d = std::max(-5, -x); d <= std::min(5, w - 1 - x); d++) {
+            int j = row * w + x + d;
+            if (view.pixels[j].m) {
+              Moments p;
+              p.add(rgb[3 * j + h] / 255.f, channel(view.pixels[j], h));
+              combine(m, p, gaussian(d));
+            }
+          }
+          cache[(row % 11) * w + x] = m;
+        }
+      }
+      if (y < 0)
+        continue;
+      for (int x = 0; x < w; x++)
+        if (view.pixels[y * w + x].m) {
+          Moments m;
+          for (int d = std::max(-5, -y); d <= std::min(5, w - 1 - y); d++)
+            combine(m, cache[((y + d) % 11) * w + x], gaussian(d));
+          double u = m.x / m.n, v = m.y / m.n;
+          double score = (2 * u * v + .0001) *
+                         (2 * (m.xy / m.n - u * v) + .0009) /
+                         ((u * u + v * v + .0001) *
+                          ((m.xx + m.yy) / m.n - u * u - v * v + .0009));
+          total += std::clamp(score, -1., 1.);
+          count++;
+        }
+    }
+  }
+  return total / count;
+}
 Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
-  std::vector<double> scores(scene.test.size());
+  std::vector<double> scores(scene.test.size()), ssim(scores.size());
   // Serialize GPU draws and bound simultaneous RGB conversions by memory.
   int w = scene.views[0].cam.w;
   int batch = std::clamp(int((256ull << 20) / (size_t(w) * w * 15)), 1,
@@ -513,7 +578,13 @@ Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
     std::vector<std::vector<V>> images(nBatch);
     for (int j = 0; j < nBatch; j++)
       e.draw(scene.test[base + j],
-             {int(scene.s.size()), step, bands(step), 0, 0, 0, 1, o.enhanced},
+             {int(scene.s.size()), step,
+              (o.paper ? (step < 1000   ? 1
+                          : step < 2000 ? 4
+                          : step < 3000 ? 9
+                                        : 16)
+                       : bands(step)),
+              0, 0, 0, 1, o.enhanced},
              &images[j]);
     parallelViews(nBatch, nBatch, [&](int jView) {
       int index = base + jView;
@@ -537,11 +608,16 @@ Json evaluate(Engine &e, Scene &scene, const Options &o, int step) {
       require(n > 0, "Empty evaluation mask");
       double db = -10 * log10(std::max(1e-12, err / n));
       scores[index] = db;
+      ssim[index] = structural(rgb, v);
       png(o.work / ("render-" + std::to_string(index) + ".png"), w, rgb.data());
     });
   }
   double psnr = std::accumulate(scores.begin(), scores.end(), 0.);
-  return {{"masked_psnr", psnr / scene.test.size()}, {"per_view", scores}};
+  return {{"masked_ssim",
+           std::accumulate(ssim.begin(), ssim.end(), 0.) / scores.size()},
+          {"per_view_ssim", ssim},
+          {"masked_psnr", psnr / scene.test.size()},
+          {"per_view", scores}};
 }
 } // namespace
 Json NativeTrainer::train(const Options &o, const Json &sfm) {
@@ -577,6 +653,8 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       worker("labels", labelWorker, o.labelModel, o.classesDir);
     auto scene = readScene(rig, o);
     auto &s = scene.s;
+    auto motion = readMotion(o);
+    int aligned = o.gyroAlign ? alignGyro(scene, motion) : 0;
     Geometry geometry;
     if (o.geometry)
       geometry.build(scene.views, s, scene.background);
@@ -636,6 +714,20 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       }
     }
     scene.exposure.resize(scene.views.size());
+    scene.confidence.assign(scene.views.size(), 1.f);
+    {
+
+      for (int i : scene.train) {
+        auto &name = scene.names[i];
+        auto pos = name.find("frame-");
+        if (!motion.bins.empty() && pos != std::string::npos) {
+          auto us = name.substr(pos + 6);
+          if (us.size() > 4 && us.size() <= 22 && us.ends_with(".png") &&
+              us.find_first_not_of("0123456789") == us.size() - 4)
+            scene.confidence[i] = motion.weight(std::stod(us) / 1e6);
+        }
+      }
+    }
     int start = restore(scene, o);
     std::unique_ptr<Engine> engine;
 #ifdef S360_CUDA
@@ -661,15 +753,27 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
         std::mt19937 rng(42 + epoch);
         std::shuffle(order.begin(), order.end(), rng);
       }
+      int stride = 1;
+      int w = scene.views[order[index]].cam.w;
+      if (o.paper && o.cuda && step < o.iterations && w >= 128 && w % 4 == 0)
+        stride = step <= 250 ? 4 : step <= 500 ? 2 : 1;
       engine->draw(order[index],
-                   {int(s.size()), step, bands(step),
+                   {int(s.size()), step,
+                    (o.paper ? (step < 1000   ? 1
+                                : step < 2000 ? 4
+                                : step < 3000 ? 9
+                                              : 16)
+                             : bands(step)),
                     .0012f * powf(.05f, float(step) / o.iterations),
                     scene.background,
                     float(o.depthLoss) * powf(.1f, float(step) / o.iterations),
-                    1, o.enhanced, order[index], scene.exposure[order[index]]},
+                    stride, o.enhanced, scene.capture[order[index]],
+                    scene.exposure[order[index]], o.gaussian, o.exposure,
+                    scene.confidence[order[index]]},
                    nullptr);
-      if (o.enhanced) {
+      if (o.exposure)
         scene.exposure[order[index]] = engine->fitted;
+      if (o.enhanced) {
         if (o.resetInterval && step % o.resetInterval == 0 &&
             step <= o.iterations * .65) {
           engine->save(s);
@@ -702,24 +806,32 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
           throw Failure(130, "Stopped after checkpoint");
       }
     }
-    Json result = {{"trainer", "native"},
-                   {"backend", o.cuda ? "cuda" : "cpu"},
-                   {"iterations", last},
-                   {"resumed_at", start},
-                   {"gaussians", s.size()},
-                   {"background_splats", scene.background},
-                   {"train_ms", ms(train)},
-                   {"setup_ms", prep},
-                   {"normalization_scale", scene.scale},
-                   {"protected_centers", scene.path.size()},
-                   {"densify_ms", densify},
-                   {"checkpoint_ms", io},
-                   {"peak_intersections", engine->peakPairs},
-                   {"enhanced", o.enhanced},
-                   {"reset_interval", o.enhanced ? o.resetInterval : 0},
-                   {"training_views", scene.train.size()},
-                   {"held_out_views", scene.test.size()},
-                   {"paused", last < o.iterations}};
+    Json result = {
+        {"trainer", "native"},
+        {"backend", o.cuda ? "cuda" : "cpu"},
+        {"iterations", last},
+        {"resumed_at", start},
+        {"gaussians", s.size()},
+        {"background_splats", scene.background},
+        {"train_ms", ms(train)},
+        {"setup_ms", prep},
+        {"normalization_scale", scene.scale},
+        {"protected_centers", scene.path.size()},
+        {"densify_ms", densify},
+        {"checkpoint_ms", io},
+        {"peak_intersections", engine->peakPairs},
+        {"gyro_aligned_captures", aligned},
+        {"paper_schedule", o.paper},
+        {"gaussian_ssim", o.gaussian},
+        {"exposure", o.exposure},
+        {"motion_weighted_views",
+         std::count_if(scene.confidence.begin(), scene.confidence.end(),
+                       [](float x) { return x < 1; })},
+        {"enhanced", o.enhanced},
+        {"reset_interval", o.enhanced ? o.resetInterval : 0},
+        {"training_views", scene.train.size()},
+        {"held_out_views", scene.test.size()},
+        {"paused", last < o.iterations}};
     if (o.cuda) {
       result["gpu_ms"] = engine->times;
       result["image_cache"] = {{"requested_mib", o.cacheMiB},
@@ -753,18 +865,41 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       }
       // Camera origins in the exact coordinate frame written to the PLY.
       std::ofstream poses(o.work / "camera-centers.csv");
+      std::map<double, std::string> track;
       poses << "image,x,y,z\n" << std::setprecision(10);
       for (size_t i = 0; i < scene.views.size(); i++) {
         auto &c = scene.views[i].cam;
         auto center =
             scene.origin -
             (c.r[0] * c.t.x + c.r[1] * c.t.y + c.r[2] * c.t.z) * scene.scale;
+        auto &name = scene.names[i];
+        auto pos = name.find("frame-");
+        if (name.starts_with("cam0/") && pos != std::string::npos &&
+            name.ends_with(".png") && name.size() > pos + 10 &&
+            name.find_first_not_of("0123456789", pos + 6) == name.size() - 4) {
+          double time = std::stod(name.substr(pos + 6)) / 1e6;
+          std::ostringstream row;
+          row << std::setprecision(14) << time;
+          for (auto v : {center, c.r[2], c.r[1] * -1})
+            row << ' ' << v.x << ' ' << v.y << ' ' << v.z;
+          track.emplace(time, row.str());
+        }
         poses << scene.names[i] << ',' << center.x << ',' << center.y << ','
               << center.z << '\n';
       }
       poses.close();
       require(bool(poses), "Cannot write camera centers");
+      auto views = o.output;
+      views += ".views";
+      require(o.overwrite || !fs::exists(views), "Existing .views file");
       int normalCount = writePly(scene, o, geometry);
+      if (!track.empty()) {
+        std::ofstream file(views);
+        for (auto &[time, row] : track)
+          file << row << '\n';
+        file.close();
+        require(bool(file), "Cannot write .views");
+      }
       if (o.geometry)
         result["geometry"]["normals"] = normalCount;
       result["bytes"] = fs::file_size(o.output);

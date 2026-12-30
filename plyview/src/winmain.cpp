@@ -90,7 +90,7 @@ void buildMenu()
         add(i == 20 ? L"&Up" : L"&Forward", i, {L"+X", L"-X", L"+Y", L"-Y", L"+Z", L"-Z"});
     add(L"&Handedness", 40, {L"Right-handed", L"Left-handed"});
     add(L"&Scale", 50,
-        {L"Double scale\t+", L"Halve scale\t-", L"Reset scale\t1", L"Faster travel\t]", L"Slower travel\t["});
+        {L"Double scale\t+", L"Halve scale\t-", L"Reset scale\t1", L"Faster travel\t]", L"Slower travel\t[", L"Go to centroid\tEnd"});
     SetMenu(win, menu);
 }
 void syncMenu()
@@ -173,6 +173,9 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l)
             break;
         case 'O':
             command(1);
+            break;
+        case VK_END:
+            command(55);
             break;
         case VK_HOME:
             command(15);
@@ -274,7 +277,7 @@ void run(HDC dc, bool smoke)
                   << L"   |   " << viewer.scene.vertices.size() << L" vertices   |   " << viewer.cam.scale
                   << L"x   |   speed " << viewer.speed;
             if (viewer.cam.up < 0)
-                title << L"   |   camera " << viewer.poses[viewer.indexPose].time << L"s";
+                title << L"   |   reference " << viewer.poses[viewer.indexPose].time << L"s";
             title << L"   |   " << int(frames / chrono::duration<double>(now - tick).count() + .5) << L" fps";
             SetWindowTextW(win, title.str().c_str());
             frames = 0;

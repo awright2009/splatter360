@@ -46,6 +46,34 @@ struct Viewer
         cam.yaw = cam.pitch = 0;
         cam.eye = (p.pos - scene.center) * cam.scale;
     }
+    void startView()
+    {
+        cam = Camera{};
+        indexPose = 0;
+        if (scene.splats.empty())
+        {
+            if (poses.empty())
+                cam.home(scene.radius);
+            else
+                jump(int(poses.size() / 2));
+            return;
+        }
+        cam.orient(3, 5, false); // -Y up, -Z forward for untagged splat files
+        if (!poses.empty())
+        {
+            // Borrow only the orientation. The mean may be off the camera path.
+            auto distance2 = [&](const Pose &p) {
+                V d = (p.pos - scene.center) - scene.centroid;
+                return dot(d, d);
+            };
+            int nearest = 0;
+            for (int i = 1; i < int(poses.size()); ++i)
+                if (distance2(poses[i]) < distance2(poses[nearest]))
+                    nearest = i;
+            jump(nearest);
+        }
+        cam.eye = scene.centroid;
+    }
     void loadScene(const std::filesystem::path &path)
     {
         auto s = readPly(path);
@@ -61,7 +89,6 @@ struct Viewer
         scene = std::move(s);
         file = path;
         mode = Auto;
-        cam = Camera{};
         poses.clear();
         auto viewsPath = path;
         viewsPath += ".views";
@@ -75,10 +102,7 @@ struct Viewer
                 poses.push_back(p);
         }
         speed = scene.radius * (poses.empty() ? .55f : .008f);
-        if (poses.empty())
-            cam.home(scene.radius);
-        else
-            jump(int(poses.size() / 2));
+        startView();
     }
     void selectCommand(int id)
     {
@@ -86,6 +110,8 @@ struct Viewer
             mode = Mode(id - 10);
         if (id == 14)
             sh = !sh;
+        if (id == 55)
+            cam.eye = scene.centroid * cam.scale;
         if (id == 15)
             cam.home(scene.radius);
         if (id == 16 || id == 17)
@@ -102,10 +128,11 @@ struct Viewer
         }
         if (id >= 20 && id <= 35)
         {
-            int u = id < 30 ? id - 20 : (cam.up < 0 ? 2 : cam.up);
+            int u = id < 30 ? id - 20 : (cam.up < 0 ? (scene.splats.empty() ? 2 : 3) : cam.up);
             int f = id >= 30 ? id - 30 : (cam.forward < 0 ? 5 : cam.forward);
             cam.orient(u, f, cam.left);
-            cam.home(scene.radius);
+            if (scene.splats.empty())
+                cam.home(scene.radius);
         }
         if (id == 40 || id == 41)
             cam.left = id == 41;

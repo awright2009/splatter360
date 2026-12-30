@@ -111,7 +111,7 @@ struct Scene
     std::vector<Vertex> vertices;
     std::vector<Splat> splats;
     std::vector<unsigned> triangles;
-    V center{};
+    V center{}, centroid{}; // centroid is relative to the bounding-box center
     float radius = 1;
 };
 Scene readPly(const std::filesystem::path &path);

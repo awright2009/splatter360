@@ -66,6 +66,30 @@ int main()
            "uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int "
            "vertex_indices\nend_header\n0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n";
     auto s = readPly(p);
+    // Bounds midpoint is (.5,.5,0), whereas the mean is (1/3,1/3,0).
+    if (len(s.center + s.centroid - V{1.f / 3, 1.f / 3, 0}) > 1e-6f)
+        return 14;
+    Viewer test;
+    test.scene = s;
+    test.startView();
+    if (len(test.cam.eye) < s.radius)
+        return 15;
+    test.scene.splats.resize(3);
+    test.startView();
+    if (len(test.cam.eye - s.centroid) > 1e-6f || test.cam.vertical().y > -.999f)
+        return 16;
+    test.poses = {{0, {0, 0, 0}, axis(2), axis(4)}, {1, {10, 10, 10}, axis(5), axis(2)}};
+    test.startView();
+    if (test.indexPose || test.cam.vertical().z < .999f || len(test.cam.eye - s.centroid) > 1e-6f)
+        return 17;
+    test.selectCommand(23);
+    if (len(test.cam.eye - s.centroid) > 1e-6f)
+        return 18;
+    test.selectCommand(15);
+    test.selectCommand(50);
+    test.selectCommand(55);
+    if (len(test.cam.eye - s.centroid * 2) > 1e-6f)
+        return 19;
     if (s.triangles.size() != 3 || s.vertices[0].color.x != 1)
         return 4;
     std::ofstream("broken.ply") << "ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty "

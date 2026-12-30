@@ -19,12 +19,13 @@ On Linux pass a PLY path at launch, for example `./PlyView "/path/to/scene.ply"`
 | Double, halve, reset scale around scene center | +, -, 1 |
 | Slower or faster travel | [ or ] |
 | Frame scene | Home |
+| Move to the mean position of all vertices, preserving orientation | End |
 | Previous or next saved camera | Page Up or Page Down |
 | Nearest camera one minute earlier or later, stopping at either end | Ctrl + Page Up or Ctrl + Page Down |
 
-Windows uses the Up, Forward, Handedness and View menus. Linux also has U and F to cycle signed axes, H to switch handedness, 0 for automatic display, P for points, M for mesh, G for Gaussians, C for directional color and Q to quit. Parallel axes are excluded. Axis changes frame the model. Each frame starts at least 8 ms after the previous frame.
+Windows uses the Up, Forward, Handedness and View menus. Linux also has U and F to cycle signed axes, H to switch handedness, 0 for automatic display, P for points, M for mesh, G for Gaussians, C for directional color and Q to quit. Parallel axes are excluded. Axis changes keep your position in splat scenes. Each frame starts at least 8 ms after the previous frame.
 
-A neighboring `scene.ply.views` text file optionally lists one pose per line in PLY coordinates. Each row contains seconds, eye XYZ, forward XYZ and up XYZ separated by spaces. The viewer starts at the middle pose. Use these for scenes inside a sky shell. A fixed lens can give different framing from the capture.
+A neighboring `scene.ply.views` text file optionally lists one pose per line in PLY coordinates. Each row contains seconds, eye XYZ, forward XYZ and up XYZ separated by spaces. Gaussian scenes start at the arithmetic mean of all splat positions, including background splats. The closest saved camera supplies the initial orientation. Without saved cameras the default is −Y up and −Z forward. For routes that bend around empty space, use Page Up or Page Down to move onto the recorded path. Meshes and ordinary point clouds retain the middle camera or whole-scene view. A fixed lens can give different framing from the capture.
 
 The reader supports ASCII and both binary byte orders. Triangulate concave polygons first. Large splat models must fit the GPU storage block limit.
 

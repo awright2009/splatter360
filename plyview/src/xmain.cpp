@@ -90,7 +90,7 @@ struct XApp : Viewer
         XColor color{};
         blank = XCreatePixmapCursor(d, mask, mask, &color, &color, 0, 0);
         XFreePixmap(d, mask);
-        menu = XCreateSimpleWindow(d, win, 0, 0, 260, 18 * row, 1, 0x728596, 0x182333);
+        menu = XCreateSimpleWindow(d, win, 0, 0, 260, 19 * row, 1, 0x728596, 0x182333);
         XSelectInput(d, menu, ExposureMask | ButtonPressMask);
         gc = XCreateGC(d, menu, 0, nullptr);
         XSetForeground(d, gc, 0xffffff);
@@ -134,6 +134,7 @@ struct XApp : Viewer
                    {13, "G    Gaussian splats"},
                    {14, sh ? "C    Directional color on" : "C    Directional color off"},
                    {15, "Home Frame scene"},
+                   {55, "End  Go to centroid"},
                    {16, "PgUp Previous pose"},
                    {17, "PgDn Next pose"},
                    {50, "+    Double scale"},
@@ -209,6 +210,9 @@ struct XApp : Viewer
             break;
         case XK_c:
             action(14);
+            break;
+        case XK_End:
+            action(55);
             break;
         case XK_Home:
             action(15);

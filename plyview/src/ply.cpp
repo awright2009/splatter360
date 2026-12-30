@@ -312,7 +312,16 @@ Scene readPly(const filesystem::path &path)
     s.radius = len(hi - lo) * .5f;
     if (s.radius < 1e-10f)
         s.radius = 1;
+    // Keep the renderer centered on the bounds. Accumulate in double so even
+    // millions of points, including the distant sky, contribute equally.
+    double xSum = 0, ySum = 0, zSum = 0;
     for (auto &v : s.vertices)
+    {
+        xSum += double(v.p.x) - s.center.x;
+        ySum += double(v.p.y) - s.center.y;
+        zSum += double(v.p.z) - s.center.z;
         v.p = v.p - s.center;
+    }
+    s.centroid = {float(xSum / total), float(ySum / total), float(zSum / total)};
     return s;
 }

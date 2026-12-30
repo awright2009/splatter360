@@ -1,4 +1,6 @@
-# Splatter360 0.7.1 • Windows development build
+# Splatter360 0.7.2 • Windows development build
+
+[Offline visual-inertial odometry, usage and results](docs/vio.md)
 
 [0.7.1 options, experiments, PlyReduce and PlyTiles](docs/training71.md)
 

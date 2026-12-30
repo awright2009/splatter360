@@ -21,6 +21,7 @@ extern "C" {
 #include <windows.h>
 #endif
 #include "gyro_align.hpp"
+#include "vio_rig.hpp"
 namespace s360 {
 namespace {
 using namespace gs;
@@ -78,6 +79,7 @@ struct Scene {
   float scale = 1;
   int background = 0;
   std::vector<V> path;
+  Json odometry;
   std::string identity;
 };
 bool record(std::ifstream &in, std::string &line) {
@@ -169,7 +171,9 @@ void addBackground(Scene &scene, const Options &o) {
     p[10] = 3;
   }
 }
-Scene readScene(const fs::path &root, const Options &o) {
+Scene readScene(const fs::path &root, const Options &o,
+                const MotionPrior &motion) {
+  vio::Rig rig;
   Scene scene;
   auto model = root / "sparse" / "0";
   auto &s = scene.s;
@@ -198,6 +202,8 @@ Scene readScene(const fs::path &root, const Options &o) {
     int first = -1;
     if (in >> error)
       in >> first;
+    if (o.vio)
+      rig.points.emplace(id, vio::Vec{a.p[0], a.p[1], a.p[2]});
     observers.push_back(first);
     s.push_back(a);
   }
@@ -255,12 +261,35 @@ Scene readScene(const fs::path &root, const Options &o) {
     paths.push_back(name);
     scene.views.push_back({c, {}, eval});
     require(bool(std::getline(imgs, line)), "Missing observation line");
+    if (o.vio && !eval)
+      rig.append(name, paths.size() - 1, q, v, std::move(line));
   }
   require(!scene.train.empty() && !scene.test.empty() &&
               uint64_t(w) * w * paths.size() <=
                   (o.hostMiB ? (uint64_t(o.hostMiB) << 20) / sizeof(Pixel)
                              : 1200000000ULL),
           "Missing split or image cache too large");
+  std::vector<std::string> hashes(paths.size());
+  parallelViews(int(paths.size()), std::min(12, o.threads), [&](int i) {
+    auto &view = scene.views[i];
+    view.pixels.resize(w * w);
+    for (bool mask : {false, true}) {
+      auto path = root / (mask ? "masks" : "images") / paths[i];
+      hashes[i] += fingerprint(path);
+      decode(path, w, view.pixels, mask);
+    }
+  });
+  for (auto &hash : hashes)
+    scene.identity += hash;
+  if (o.vio) {
+    scene.identity += "vio2";
+    try {
+      scene.odometry = rig.refine(scene, motion);
+    } catch (const std::runtime_error &e) {
+      scene.odometry = {{"applied", false}, {"reason", e.what()}};
+    }
+    rig = {};
+  }
   scene.origin = scene.origin * (1.f / paths.size());
   std::vector<float> ds;
   for (auto &a : s) {
@@ -306,22 +335,12 @@ Scene readScene(const fs::path &root, const Options &o) {
     a.p[3] = a.p[4] = a.p[5] =
         logf(limit(sqrtf(d) * (o.paper ? 1.f : .8f), .0005f, .08f));
   }
-  std::vector<std::string> hashes(paths.size());
-  parallelViews(int(paths.size()), std::min(12, o.threads), [&](int i) {
-    auto &view = scene.views[i];
+  for (auto &view : scene.views) {
     auto &c = view.cam;
     c.t = (c.t + V{dot(c.r[0], scene.origin), dot(c.r[1], scene.origin),
                    dot(c.r[2], scene.origin)}) *
           (1 / scene.scale);
-    view.pixels.resize(w * w);
-    for (bool mask : {false, true}) {
-      auto path = root / (mask ? "masks" : "images") / paths[i];
-      hashes[i] += fingerprint(path);
-      decode(path, w, view.pixels, mask);
-    }
-  });
-  for (auto &hash : hashes)
-    scene.identity += hash;
+  }
   scene.names = std::move(paths);
   addBackground(scene, o);
   return scene;
@@ -651,9 +670,9 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       worker("depth", depthWorker, o.depthModel, o.depthDir);
     if (!o.labelModel.empty())
       worker("labels", labelWorker, o.labelModel, o.classesDir);
-    auto scene = readScene(rig, o);
-    auto &s = scene.s;
     auto motion = readMotion(o);
+    auto scene = readScene(rig, o, motion);
+    auto &s = scene.s;
     int aligned = o.gyroAlign ? alignGyro(scene, motion) : 0;
     Geometry geometry;
     if (o.geometry)
@@ -720,7 +739,7 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
       for (int i : scene.train) {
         auto &name = scene.names[i];
         auto pos = name.find("frame-");
-        if (!motion.bins.empty() && pos != std::string::npos) {
+        if (o.sensors && !motion.bins.empty() && pos != std::string::npos) {
           auto us = name.substr(pos + 6);
           if (us.size() > 4 && us.size() <= 22 && us.ends_with(".png") &&
               us.find_first_not_of("0123456789") == us.size() - 4)
@@ -848,6 +867,8 @@ Json NativeTrainer::train(const Options &o, const Json &sfm) {
                             {"depth_updates", geometry.corrections},
                             {"rejected", geometry.rejected},
                             {"shrunk", geometry.shrunk}};
+    if (o.vio)
+      result["vio"] = scene.odometry;
     if (last == o.iterations) {
       auto evalStart = Clock::now();
       result["evaluation"] = evaluate(*engine, scene, o, last);

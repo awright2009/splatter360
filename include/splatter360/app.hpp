@@ -55,6 +55,7 @@ struct Options {
   int stop = 0;
   fs::path depthDir, classesDir, depthModel, labelModel, modelPython;
   bool geometry = false;
+  bool vio = false;
   bool paper = false, gyroAlign = false;
   bool sensors = false, gaussian = false, exposure = false;
   std::vector<fs::path> sensorVideos;

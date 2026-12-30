@@ -142,7 +142,7 @@ Json exportTrack(const Options &o, bool positions) {
 }
 MotionPrior readMotion(const Options &o) {
   MotionPrior prior;
-  if (!o.sensors)
+  if (!o.sensors && !o.vio)
     return prior;
   auto paths = o.sensorVideos;
   if (!o.fromRig)
@@ -181,7 +181,8 @@ MotionPrior readMotion(const Options &o) {
                            int(s.value[8]));
           };
           auto gyro = [&](const gps::Motion &m) {
-            if (m.key != "GYRO" || m.size != 6)
+            bool acc = o.vio && m.key == "ACCL";
+            if ((!acc && m.key != "GYRO") || m.size != 6 || !m.scale)
               return;
             for (int i = 0; i < m.count; i++) {
               double norm = 0;
@@ -192,8 +193,14 @@ MotionPrior readMotion(const Options &o) {
                 raw[j] = float(x);
                 norm += x * x;
               }
+              if (acc) {
+                if (m.axes == "ZXY" && norm < 40000)
+                  prior.accel.push_back(
+                      {time(i, m.count), {raw[1], raw[0], raw[2]}});
+                continue;
+              }
               prior.addGyro(time(i, m.count), norm);
-              if (o.gyroAlign && m.axes == "ZXY" && norm < 1600)
+              if ((o.gyroAlign || o.vio) && m.axes == "ZXY" && norm < 1600)
                 prior.rates.push_back(
                     {time(i, m.count), {raw[1], raw[0], raw[2]}});
             }

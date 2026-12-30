@@ -162,6 +162,8 @@ static Options parse(const std::vector<std::string> &args) {
       num(o.stop, 1, 1000000);
     else if (key == "--paper-schedule")
       o.paper = true;
+    else if (key == "--vio")
+      o.vio = true;
     else if (key == "--gyro-align")
       o.gyroAlign = o.sensors = true;
     else if (key == "--motion")
@@ -343,17 +345,22 @@ static Options parse(const std::vector<std::string> &args) {
   if (!o.classesDir.empty() && o.depthDir.empty())
     throw Failure(2, "Class labels require --depth-anything or --depth-dir");
 
+  if (o.vio && o.gyroAlign)
+    throw Failure(2, "Use --vio or --gyro-align separately");
+  if (o.vio && o.fromRig && o.sensorVideos.empty())
+    throw Failure(2, "VIO requires --sensor-video for staged rigs");
   if (!o.sensorVideos.empty()) {
     if (!o.fromRig)
       throw Failure(2, "--sensor-video requires --from-rig");
-    o.sensors = true;
+    if (!o.vio)
+      o.sensors = true;
   } else if (o.fromRig && o.sensors)
     throw Failure(2, "Specify --sensor-video for a staged rig");
   if (o.enhanced)
     o.gaussian = o.exposure = true;
-  if (!o.native &&
-      (o.paper || o.sensors || o.gaussian || o.exposure || o.enhanced ||
-       o.fromRig || !o.resume.empty() || o.stop || o.background || o.geometry))
+  if (!o.native && (o.vio || o.paper || o.sensors || o.gaussian || o.exposure ||
+                    o.enhanced || o.fromRig || !o.resume.empty() || o.stop ||
+                    o.background || o.geometry))
     throw Failure(2, "Native output required");
   if (o.device != "auto" && o.device != "cuda" && o.device != "cpu")
     throw Failure(2, "Invalid device");
@@ -428,7 +435,7 @@ static Json maskObjects(const Options &o) {
 int run(const std::vector<std::string> &a) {
   try {
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.7.1 FFmpeg " << av_version_info() << '\n';
+      std::cout << "Splatter360 0.7.2 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
@@ -436,7 +443,8 @@ int run(const std::vector<std::string> &a) {
           << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
              "[--geometry] [--depth-loss WEIGHT] [--enhanced] [--ssim] "
-             "[--exposure] [--paper-schedule] [--motion] [--gyro-align] "
+             "[--exposure] [--paper-schedule] [--motion] [--gyro-align | "
+             "--vio] "
              "[--sensor-video FILE] "
              "[--reset-interval N] [--depth-anything LOCAL_DIR | --depth-dir "
              "DIR] "

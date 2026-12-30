@@ -6,13 +6,13 @@
 #include <vector>
 namespace s360 {
 // Small time bins keep memory proportional to route duration, not sample rate.
-// No positions, absolute timestamps or raw vectors are needed for this prior.
+// The two opt-in alignment modes also keep timed rates in memory.
 struct MotionPrior {
   struct Rate {
     double t;
     std::array<float, 3> xyz;
   };
-  std::vector<Rate> rates;
+  std::vector<Rate> rates, accel;
   struct Bin {
     double angular2 = 0, speed = 0;
     int gyro = 0, gps = 0;

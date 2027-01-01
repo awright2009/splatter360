@@ -65,6 +65,7 @@ struct Observation {
 struct Landmark {
   P point;
   vector<Observation> obs;
+  int face=0;
 };
 static Matrix3x4d transform(const Pose &pose) {
   Matrix3x4d T;
@@ -72,18 +73,16 @@ static Matrix3x4d transform(const Pose &pose) {
   T.col(3) = pose.t;
   return T;
 }
-static double cost(const vector<Landmark> &points, const vector<Pose> &path) {
-  double err = 0;
-  for (const auto &l : points)
-    for (const auto &o : l.obs) {
-      auto &pose = path[o.view];
-      P q = pose.R * l.point + pose.t;
-      if (q.z() <= .005)
-        return 1e30;
-      double r = (pixel(q) - o.xy).norm();
-      err += r < 1 ? r * r : 2 * r - 1;
-    }
-  return err;
+static int sensors=1;
+static M sensorRotation(int face) {
+  auto r=s360::rig(face,6,w);
+  M R;
+  R << r.cy,0,-r.sy, r.sp*r.sy,r.cp,r.sp*r.cy, r.cp*r.sy,-r.sp,r.cp*r.cy;
+  return R;
+}
+static Pose relative(const Pose& p, int face) {
+  M R=sensorRotation(face);
+  return {R*p.R*R.transpose(),R*p.t};
 }
 static double beforeBA, afterBA;
 static int numSift, numPoints;
@@ -92,97 +91,7 @@ API double initialError() { return beforeBA; }
 API double finalError() { return afterBA; }
 API int siftMatches() { return numSift; }
 API int landmarks() { return numPoints; }
-// Schur complement of the 3D point blocks. The first pose is fixed and
-// scale is anchored to the length of the endpoint baseline.
-static bool adjust(vector<Landmark> &points, vector<Pose> &poses) {
-  using J = Matrix<double, 2, 3>;
-  using B = Matrix<double, 2, 6>;
-  int dim = 6 * (int(poses.size()) - 1);
-  double lambda = .001, baseline = poses.back().t.norm();
-  double err = cost(points, poses);
-  int n = 0;
-  for (auto &l : points)
-    n += l.obs.size();
-  beforeBA = std::sqrt(err / n);
-  struct Block {
-    M inv;
-    P grad;
-    MatrixXd cross;
-  };
-  for (int it = 0; it < 10; ++it) {
-    MatrixXd S = MatrixXd::Zero(dim, dim);
-    VectorXd b = VectorXd::Zero(dim);
-    vector<Block> blocks;
-    for (auto &l : points) {
-      M H = M::Identity() * lambda;
-      Block block{M::Zero(), P::Zero(), MatrixXd::Zero(3, dim)};
-      for (auto &o : l.obs) {
-        auto &pose = poses[o.view];
-        P q = pose.R * l.point + pose.t;
-        Q residual = pixel(q) - o.xy;
-        double wt = 1 / std::max(1., residual.norm());
-        J A;
-        A << 1, 0, -q.x() / q.z(), 0, 1, -q.y() / q.z();
-        A *= f / q.z();
-        J D = A * pose.R;
-        H.noalias() += wt * D.transpose() * D;
-        block.grad.noalias() += wt * D.transpose() * residual;
-        if (!o.view)
-          continue;
-        M T;
-        T << 0, q.z(), -q.y(), -q.z(), 0, q.x(), q.y(), -q.x(), 0;
-        B C;
-        C.leftCols<3>() = A * T;
-        C.rightCols<3>() = A;
-        int j = (o.view - 1) * 6;
-        S.block<6, 6>(j, j).noalias() += wt * C.transpose() * C;
-        b.segment<6>(j).noalias() += wt * C.transpose() * residual;
-        block.cross.middleCols<6>(j).noalias() += wt * D.transpose() * C;
-      }
-      block.inv = H.inverse();
-      MatrixXd U = block.cross.transpose() * block.inv;
-      S.noalias() -= U * block.cross;
-      b.noalias() -= U * block.grad;
-      blocks.push_back(std::move(block));
-    }
-    S.diagonal().array() += lambda;
-    VectorXd dx = S.ldlt().solve(-b);
-    if (!dx.allFinite())
-      return false;
-    auto candidate = poses;
-    for (int i = 1; i < int(poses.size()); i++) {
-      auto &p = candidate[i];
-      P v = dx.segment<3>(6 * (i - 1));
-      M R = M::Identity();
-      if (v.norm() > 1e-12)
-        R = AngleAxisd(v.norm(), v.normalized()).toRotationMatrix();
-      p.R = R * p.R;
-      p.t = R * p.t + dx.segment<3>(6 * i - 3);
-    }
-    double scale = baseline / candidate.back().t.norm();
-    for (auto &p : candidate)
-      p.t *= scale;
-    auto proposed = points;
-    for (int i = 0; i < int(points.size()); i++) {
-      auto &k = blocks[i];
-      proposed[i].point =
-          (points[i].point - k.inv * (k.grad + k.cross * dx)) * scale;
-    }
-    double next = cost(proposed, candidate);
-    if (std::isfinite(next) && next < err) {
-      points.swap(proposed);
-      poses.swap(candidate);
-      lambda *= .4;
-      double drop = err - next;
-      err = next;
-      if (drop < 1e-5 * err)
-        break;
-    } else
-      lambda *= 10;
-  }
-  afterBA = std::sqrt(err / n);
-  return std::isfinite(afterBA) && afterBA < 1.8;
-}
+#include "bundle.hpp"
 static int registered;
 API int registeredPoses() { return registered; }
 
@@ -229,13 +138,18 @@ static bool registerView(int view, const vector<Landmark> &tracks, Pose &prior) 
 
 // Build observations for every intermediate view, triangulate using COLMAP
 // and reject reconstructions with too few supporting tracks in any camera.
-static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
+static void collect(const vector<Pair> &matches, const vector<Pose>& body,
+                    int face, bool bootstrap, vector<Landmark>& all,
+                    vector<Pose>& output) {
   vector<Pyramid> pyramids;
-  for (auto &v : views)
-    pyramids.push_back(pyramid(v));
+  vector<Pose> poses;
+  for(size_t i=0;i<body.size();i++) {
+    pyramids.push_back(pyramid(views[i*sensors+face]));
+    poses.push_back(relative(body[i],face));
+  }
   int last = int(poses.size()) - 1;
   vector<Landmark> points;
-  vector<int> support(poses.size());
+
   int stride = std::max(1, int(matches.size() / 650));
   for (int i = 0; i < int(matches.size()); i += stride) {
     auto &m = matches[i];
@@ -262,9 +176,13 @@ static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
       continue;
     points.push_back(std::move(l));
   }
-  registered = 0;
-  for (int j=1; j<last; ++j)
-    registered += registerView(j, points, poses[j]);
+  if (bootstrap) {
+    M C = sensorRotation(face);
+    for (int j=1; j<last; ++j) {
+      registered += registerView(j, points, poses[j]);
+      output[j] = {C.transpose()*poses[j].R*C,C.transpose()*poses[j].t};
+    }
+  }
   auto candidates = std::move(points);
   points.clear();
   for (auto &l : candidates) {
@@ -283,10 +201,20 @@ static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
         valid = false;
     if (!valid)
       continue;
-    for (auto &o : l.obs)
-      support[o.view]++;
-    points.push_back(std::move(l));
+    l.point = sensorRotation(face).transpose()*l.point;
+    l.face=face;
+    all.push_back(std::move(l));
   }
+}
+static vector<P> faceSeeds[6];
+static bool refine(const vector<vector<Pair>>& matches,vector<Pose>& poses,int anchor) {
+  vector<Landmark> points;
+  vector<int> support(poses.size());
+  registered=0;
+  collect(matches[anchor],poses,anchor,true,points,poses);
+  for(int face=0;face<sensors;++face)
+    if(face!=anchor)collect(matches[face],poses,face,false,points,poses);
+  for(auto &l:points)for(auto &o:l.obs)++support[o.view];
   numPoints = points.size();
   if (numPoints < 16 || *std::min_element(support.begin(), support.end()) < 12)
     return false;
@@ -294,16 +222,20 @@ static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
     return false;
   // Only well-supported, finite landmarks seed the trainer.
   for (const auto &l : points) {
-    if (!l.point.allFinite() || l.point.z() < .1 || l.point.z() > 70)
+    M C=sensorRotation(l.face);
+    P local=C*l.point;
+    if (!local.allFinite() || local.z() < .1 || local.z() > 70)
       continue;
     bool valid = true;
     for (const auto &o : l.obs) {
-      P q = poses[o.view].R * l.point + poses[o.view].t;
+      P q = C*(poses[o.view].R * l.point + poses[o.view].t);
       if (q.z() <= .05 || (pixel(q) - o.xy).norm() > 2)
         valid = false;
     }
     if (valid)
-      sparseSeeds.push_back(l.point);
+      faceSeeds[l.face].push_back(local);
   }
-  return sparseSeeds.size() >= 12;
+  size_t total=0;
+  for(auto &seeds:faceSeeds) total+=seeds.size();
+  return total>=12;
 }

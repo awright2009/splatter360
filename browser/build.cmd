@@ -3,6 +3,8 @@ setlocal
 cd /d "%~dp0"
 if not defined EIGEN_DIR set "EIGEN_DIR=..\..\..\work\eigen-3.4.0"
 if not defined EMSDK call ..\..\..\work\emsdk\emsdk_env.bat
+if not defined CERES_SRC set "CERES_SRC=..\..\..\work\wasmceres"
+if not defined CERES_BUILD set "CERES_BUILD=..\..\..\work\wcbuild"
 set "VL=../third_party/colmap/VLFeat"
 set "OBJ=../build/browser"
 if not exist "%OBJ%" mkdir "%OBJ%"
@@ -20,4 +22,4 @@ if errorlevel 1 exit /b 1
 call em++.bat %CPP% -c ../src/cpu_train.cpp -o %OBJ%/cpu.o
 if errorlevel 1 exit /b 1
 :link
-call em++.bat %CPP% -I"%EIGEN_DIR%" engine.cpp %OBJ%/epnp.o %OBJ%/geometry.o %OBJ%/cpu.o %OBJ%/sift.o %OBJ%/generic.o %OBJ%/random.o %OBJ%/host.o %OBJ%/imopv.o %OBJ%/mathop.o -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sMODULARIZE=1 -sEXPORT_NAME=Splatter -sENVIRONMENT=worker -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32 -o site/splat.js
+call em++.bat %CPP% -I"%EIGEN_DIR%" -I"%CERES_SRC%/include" -I"%CERES_BUILD%/include" -I"%CERES_SRC%/internal/ceres/miniglog" engine.cpp "%CERES_BUILD%/lib/libceres.a" %OBJ%/epnp.o %OBJ%/geometry.o %OBJ%/cpu.o %OBJ%/sift.o %OBJ%/generic.o %OBJ%/random.o %OBJ%/host.o %OBJ%/imopv.o %OBJ%/mathop.o -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sMODULARIZE=1 -sEXPORT_NAME=Splatter -sENVIRONMENT=worker -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32 -o site/splat.js

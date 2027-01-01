@@ -73,21 +73,65 @@ async function stripsFor(track,ids){
   return frames
  }finally{if(dec.state!=='closed')dec.close()}
 }
-async function fromMax(file,o,m){
- const [a,b]=await maxTracks(file)
- const ids=Array.from({length:o.n},(_,i)=>Math.round(a.fps*(o.start+o.span*i/(o.n-1))))
- if(ids.at(-1)>=a.n||new Set(ids).size!==ids.length)throw Error('Adjust start or duration. Need '+o.n+' distinct frames in '+(a.n/a.fps).toFixed(2)+' seconds.')
+// Windows share two exact sample IDs. Derive all IDs from a single time grid.
+async function sequence(o){
+ // Index chapters one at a time. Keep sample tables only for the active one.
+ const chapters=[]
+ let n=0,fps=0,current,tracks
+ for(const file of o.max){
+  tracks=await maxTracks(file)
+  if(fps&&fps!==tracks[0].fps)throw Error('MAX2 chapters need matching frame rates.')
+  fps=tracks[0].fps
+  current={file,start:n,end:n+tracks[0].n}
+  n=current.end
+  chapters.push(current)
+ }
+ async function decode(row,ids){
+  const frames=new Map()
+  for(const chapter of chapters){
+   if(chapter.end<=ids[0]||chapter.start>ids.at(-1))continue
+   const local=ids.filter(i=>i>=chapter.start&&i<chapter.end).map(i=>i-chapter.start)
+   if(!local.length)continue
+   if(current!==chapter){
+    tracks=await maxTracks(chapter.file)
+    current=chapter
+   }
+   for(const [i,data] of await stripsFor(tracks[row],local))frames.set(i+chapter.start,data)
+  }
+  return frames
+ }
+ const first=Math.round(o.start*fps),last=Math.round((o.whole?n-1:(o.start+o.span)*fps))
+ if(first<0||last>=n||last-first<o.n-1)throw Error('Choose at least '+o.n+' distinct frames within '+(n/fps).toFixed(2)+' seconds.')
+ const stride=o.n-2
+ const intervals=Math.max(o.n-1,Math.round(o.window*fps))
+ const windows=o.long?Math.max(1,Math.min(Math.floor((last-first-1)/stride),Math.ceil(((last-first)*(o.n-1)/intervals-1)/stride))):1
+ function samples(k){
+  return Array.from({length:o.n},(_,i)=>first+Math.round((last-first)*(stride*k+i)/(stride*windows+1)))
+ }
+ return {decode,windows,samples,overlap:[]}
+}
+
+async function fromMax(seq,k,o,m){
+ const ids=seq.samples(k)
+ const fresh=k?ids.slice(2):ids
  progress('Decoding first HEVC track',4)
- const top=await stripsFor(a,ids)
+ const top=await seq.decode(0,fresh)
  progress('Decoding second HEVC track',12)
- const bottom=await stripsFor(b,ids)
+ const bottom=await seq.decode(1,fresh)
+ // Reuse the exact strip pixels on both sides of a window boundary.
+ for(const [i,t,b] of seq.overlap){top.set(i,t);bottom.set(i,b)}
+ seq.overlap=ids.slice(-2).map(i=>[i,top.get(i),bottom.get(i)])
+ const angles=o.rig?[[0,0],[90,0],[180,0],[270,0],[0,90],[0,-90]]:[[o.yaw,o.pitch]]
  for(const id of ids){
-  const ptr=m._frame(o.w,o.fov)
   for(const [row,map] of [top,bottom].entries()){
    const addr=m._strip(row)
    m.HEAPU8.set(map.get(id),addr);map.delete(id)
   }
-  m._rectify(o.yaw*Math.PI/180,o.pitch*Math.PI/180)
-  if(id===ids[0])picture(ptr,o.w,'input')
+  for(const [yaw,pitch] of angles){
+   const ptr=m._frame(o.w,o.rig?100:o.fov)
+   if(!ptr)throw Error('Unsupported frame dimensions.')
+   m._rectify(yaw*Math.PI/180,pitch*Math.PI/180)
+   if(id===ids[0]&&yaw===angles[0][0]&&pitch===angles[0][1])picture(ptr,o.w,'input')
+  }
  }
 }

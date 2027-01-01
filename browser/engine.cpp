@@ -32,7 +32,7 @@ static Q pixel(P p) {
   return p.head<2>() * (f / p.z()) + Q::Constant((w - 1) * .5);
 }
 API Pixel *frame(int size, float degrees) {
-  if (size < 128 || size > 768 || views.size() >= 24 || degrees < 15 ||
+  if (size < 128 || size > 768 || views.size() >= 90 || degrees < 15 ||
       degrees > 125)
     return nullptr;
   w = size;
@@ -240,13 +240,13 @@ static void camera(View &v, Pose p) {
 }
 // Sweep inverse depth in the first camera using three-view photometric cost.
 static vector<float> gpu, depthMap;
+static int activeFace;
 static void addSeed(const P &point, int x, int y, int spacing) {
   double z = point.z();
   State s{};
-  auto px = views.front().pixels[y * w + x];
-  s.p[0] = point.x();
-  s.p[1] = point.y();
-  s.p[2] = z;
+  auto px = views[activeFace].pixels[y * w + x];
+  P world=sensorRotation(activeFace).transpose()*point;
+  s.p[0]=world.x(); s.p[1]=world.y(); s.p[2]=world.z();
   s.p[3] = s.p[4] = s.p[5] = std::log(.76 * spacing * z / f);
   s.p[6] = 1;
   s.p[10] = .5;
@@ -314,36 +314,92 @@ API int countInliers() { return inliers; }
 static vector<Pose> path;
 static vector<Image> imgs;
 static float nearZ, farZ;
+static vector<Pose> body;
+static M worldR=M::Identity();
+static P worldT=P::Zero();
+static double worldScale=1;
+static Pose previous[2];
+static bool linked=false;
+static P centerOf(const Pose& p){return -p.R.transpose()*p.t;}
+API void resetWindow(int faces){
+  sensors=faces==6?6:1;
+  engine.reset(); views.clear(); cloud.clear(); path.clear(); body.clear();
+  depthMap.clear(); imgs.clear(); sparseSeeds.clear();
+  for(auto &seeds:faceSeeds)seeds.clear();
+  steps=tracked=inliers=registered=numSift=numPoints=0;
+  beforeBA=afterBA=0;
+}
+API int supportedFaces(){
+  int n=0;
+  for(auto& seeds:faceSeeds)n+=seeds.size()>=4;
+  return n;
+}
 API int prepare() {
-  if (views.size() < 3)
-    return -1;
-  auto a = pyramid(views.front()), b = pyramid(views.back());
-  auto m = match(sift(a[0]), sift(b[0]));
-  numSift = m.size();
-  auto flowPairs = tracks(a, b);
-  m.insert(m.end(), flowPairs.begin(), flowPairs.end());
+  int n=int(views.size())/sensors;
+  if(n<3 || views.size()!=size_t(n*sensors))return -1;
+  vector<vector<Pair>> matches(sensors);
+  int anchor=-1,total=0,score=0;
   Pose p;
   vector<double> z;
-  if (!solvePose(m, p, z))
-    return -2;
-  double scale = 3 / z[z.size() / 2];
-  p.t *= scale;
-  for (int i = 0; i < (int)views.size(); i++) {
-    double t = double(i) / (views.size() - 1);
-    Pose pose{
-        Quaterniond::Identity().slerp(t, Quaterniond(p.R)).toRotationMatrix(),
-        p.t * t};
-    path.push_back(pose);
-
-    imgs.push_back(pyramid(views[i])[0]);
+  for(int face=0;face<sensors;++face){
+    auto a=pyramid(views[face]),b=pyramid(views[(n-1)*sensors+face]);
+    auto& pairs=matches[face];
+    pairs=match(sift(a[0]),sift(b[0]));
+    numSift+=pairs.size();
+    auto flow=tracks(a,b);
+    pairs.insert(pairs.end(),flow.begin(),flow.end());
+    total+=pairs.size();
+    Pose trial;
+    vector<double> depths;
+    if(!solvePose(pairs,trial,depths))continue;
+    // Prefer a textured lateral face over a near-stationary forward view.
+    if(inliers>score) {
+      anchor=face; score=inliers; z=std::move(depths);
+      M C=sensorRotation(face);
+      p={C.transpose()*trial.R*C,C.transpose()*trial.t};
+    }
   }
-  if (!refine(m, path))
-    return -4;
-  for (size_t i = 0; i < path.size(); i++)
-    camera(views[i], path[i]);
-  nearZ = std::max(.25, z[z.size() / 20] * scale * .65);
-  farZ = std::min(80., z[z.size() * 19 / 20] * scale * 1.6);
+  tracked=total;inliers=score;
+  if(anchor<0)return -2;
+  double scale=3/z[z.size()/2];
+  p.t*=scale;
+  for(int i=0;i<n;++i) {
+    double t=double(i)/(n-1);
+    body.push_back({Quaterniond::Identity().slerp(t,Quaterniond(p.R)).toRotationMatrix(),p.t*t});
+  }
+  if(!refine(matches,body,anchor))return -4;
+  for(int i=0;i<n;++i)for(int j=0;j<sensors;++j){
+    M C=sensorRotation(j);
+    camera(views[i*sensors+j],{C*body[i].R,C*body[i].t});
+  }
+  // Two shared timestamps determine rotation, translation and metric ratio.
+  if(linked) {
+    P a=centerOf(previous[1])-centerOf(previous[0]);
+    P b=centerOf(body[1])-centerOf(body[0]);
+    M R=previous[0].R.transpose()*body[0].R;
+    if(a.norm()<1e-5 || b.norm()<1e-5 ||
+       a.normalized().dot(R*b.normalized())<.7 ||
+       (previous[1].R*R-body[1].R).norm()>.25)return -5;
+    double ratio=a.norm()/b.norm();
+    if(!std::isfinite(ratio)||ratio<.1||ratio>10)return -5;
+    worldT+=worldScale*worldR*(centerOf(previous[0])-ratio*R*centerOf(body[0]));
+    worldR=(worldR*R).eval();
+    worldScale*=ratio;
+    if(!worldT.allFinite()||worldScale<1e-8||worldScale>1e8)return -5;
+  }
+  previous[0]=body[n-2]; previous[1]=body[n-1];linked=true;
+  nearZ=std::max(.25,z[z.size()/20]*scale*.65);
+  farZ=std::min(80.,z[z.size()*19/20]*scale*1.6);
   return 1;
+}
+API void selectFace(int face){
+  activeFace=face;
+  path.clear();imgs.clear();depthMap.clear();
+  sparseSeeds=faceSeeds[face];
+  for(size_t i=0;i<body.size();++i){
+    path.push_back(relative(body[i],face));
+    imgs.push_back(pyramid(views[i*sensors+face])[0]);
+  }
 }
 // Layout shared with depth.js: camera parameters, two row-major 3x4 transforms,
 // three planes.
@@ -363,8 +419,10 @@ API float *gpuOutput() {
   depthMap.resize(w * w);
   return depthMap.data();
 }
-API int initialize(int spacing) {
-  seed(path, imgs, nearZ, farZ, spacing);
+API void seedFace(int spacing) {
+  seed(path,imgs,nearZ,farZ,spacing);
+}
+API int initialize() {
   if (cloud.size() < 100)
     return -3;
   engine = cpu(views, 1);
@@ -399,6 +457,12 @@ API float *exportData() {
   output.clear();
   for (auto &s : cloud) {
     auto p = s.p;
+    P x=worldT+worldScale*worldR*P(p[0],p[1],p[2]);
+    Quaterniond q=Quaterniond(worldR)*Quaterniond(p[6],p[7],p[8],p[9]);
+    if(!x.allFinite()||!q.coeffs().allFinite()||q.norm()<1e-8)return nullptr;
+    q.normalize();
+    for(int i=0;i<3;i++){p[i]=x[i];p[i+3]+=std::log(worldScale);}
+    p[6]=q.w();p[7]=q.x();p[8]=q.y();p[9]=q.z();
     output.insert(output.end(),
                   {p[0], p[1], p[2], 0, 0, 0, p[11], p[12], p[13], p[10], p[3],
                    p[4], p[5], p[6], p[7], p[8], p[9]});

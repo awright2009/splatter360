@@ -39,16 +39,26 @@ function clear(){document.querySelector('#quality').textContent=''
  $('output').width=320
  document.querySelector('progress').value=0
 }
+function captureMode(){
+ const max=!$('maxOptions').hidden, stream=max&&$('long').checked
+ $('angles').hidden=!max||$('rig').checked
+ $('streamOptions').hidden=!stream
+ $('span').disabled=stream&&$('whole').checked
+ if(stream)$('span').removeAttribute('max')
+ else $('span').max='5'
+ $('fov').disabled=sample||(max&&$('rig').checked)
+}
+for(const id of ['rig','long','whole'])$(id).onchange=captureMode
 function select(list){
  clear()
  files=list;sample=!list.length
  const max=/\.360$/i.test(files[0]?.name||'')
  $('input').width=320
- $('angles').hidden=!max
- $('time').hidden=sample||files.length>1
- $('n').disabled=files.length>1
- $('fov').disabled=sample
- $('name').textContent=sample?'Sample · Three textured planes':files.length>1?files.length+' photos · sorted by filename':files[0].name
+ $('maxOptions').hidden=!max
+ $('time').hidden=sample||(!max&&files.length>1)
+ $('n').disabled=!max&&files.length>1
+ captureMode()
+ $('name').textContent=sample?'Sample · Three textured planes':files.length>1?files.length+(max?' MAX2 chapters':' photos')+' · sorted by filename':files[0].name
  if(sample)display('input',demo(320,0),320)
  $('run').disabled=false;statusText('Ready to reconstruct.')
 }
@@ -62,8 +72,13 @@ function end(){
  if(!job)return
  clearInterval(job.clock);job.worker.terminate();job.cancel.abort()
  job=null
- $('stop').hidden=true;$('run').hidden=false
+ $('finish').hidden=true;$('stop').hidden=true;$('run').hidden=false
  for(const el of document.querySelectorAll('aside :disabled'))if(el.dataset.lock){el.disabled=false;delete el.dataset.lock}
+}
+$('finish').onclick=()=>{
+ job?.worker.postMessage({finish:true})
+ $('finish').disabled=true
+ statusText('Finishing the current window…')
 }
 $('stop').onclick=()=>{end();statusText('Canceled.')}
 function wait(video,event,signal){
@@ -116,21 +131,35 @@ async function readFrames(o,signal){
 $('run').onclick=async()=>{
  if(job)return
  const o={frames:[],gpu:$('gpu').checked}
- for(const id of ['start','span','w','fov','yaw','pitch','n','iterations','spacing']){
+ for(const id of ['start','span','window','w','fov','yaw','pitch','n','iterations','spacing']){
   const el=$(id)
   if(el.closest('[hidden]'))continue
   if(!el.reportValidity())return
   o[id]=Number(el.value)
   if(!el.value&&!el.disabled)return statusText('Enter a value for '+id+'.')
  }
- if(files.length>1)o.n=files.length
+ if(files.length>1&&$('maxOptions').hidden)o.n=files.length
  if(o.n<3||o.n>15)return statusText('Select between 3 and 15 photos.')
  if(sample)o.fov=65
+ if(!$('maxOptions').hidden){
+  if(files.some(file=>!file.name.toLowerCase().endsWith('.360')))return statusText('Select only consecutive MAX2 chapters.')
+  o.rig=$('rig').checked
+  o.long=$('long').checked
+  o.whole=o.long&&$('whole').checked
+  if(o.long){
+   if(!window.showSaveFilePicker)return statusText('Streaming needs a local save picker. Try desktop Edge or Chrome.')
+   try{o.destination=await window.showSaveFilePicker({suggestedName:'Splatter360.ply',types:[{description:'Gaussian PLY',accept:{'application/octet-stream':['.ply']}}]})}
+   catch(e){return statusText(e.name==='AbortError'?'Canceled.':e.message)}
+   if(!o.destination.name.toLowerCase().endsWith('.ply'))return statusText('Choose a .ply output file.')
+  }
+ }
  clear()
  const worker=new Worker('worker.js'),cancel=new AbortController(),start=performance.now()
  const clock=setInterval(()=>$('elapsed').textContent=((performance.now()-start)/1000).toFixed(1)+' s',100)
  job={worker,clock,cancel}
  for(const el of document.querySelectorAll('aside :is(input,button,select):enabled'))if(el.id!=='stop'){el.dataset.lock=1;el.disabled=true}
+ $('finish').hidden=!o.long
+ $('finish').disabled=false
  $('run').hidden=true;$('stop').hidden=false
  statusText('Reading local frames…')
  const fail=t=>{if(job?.worker===worker){end();statusText(t)}}
@@ -143,9 +172,10 @@ $('run').onclick=async()=>{
   if(d.status){statusText(d.status);document.querySelector('progress').value=d.percent}
   if(d.sift!=null){
    const metric=d.before>0?' · Robust error '+d.before.toFixed(3)+' → '+d.after.toFixed(3)+' px':''
-   $('quality').textContent='COLMAP geometry · '+d.sift+' SIFT matches · '+d.points+' landmarks'+metric+' · '+d.epnp+' EPnP pose'+(d.epnp===1?'':'s')
+   $('quality').textContent='Ceres · '+d.support+'/'+d.faces+' faces with tracks · '+d.sift+' SIFT matches · '+d.points+' landmarks'+metric+' · '+d.epnp+' EPnP pose'+(d.epnp===1?'':'s')
   }
-  if(d.count!=null)for(const k of ['count','tracks','inliers'])$(k).textContent=d[k].toLocaleString()
+  for(const k of ['count','tracks','inliers'])if(d[k]!=null)$(k).textContent=d[k].toLocaleString()
+  if(d.done){end();return}
   if(d.file){
    $('save').href=link=URL.createObjectURL(d.file);$('save').hidden=false
    $('elapsed').textContent=((performance.now()-start)/1000).toFixed(1)+' s'
@@ -153,7 +183,7 @@ $('run').onclick=async()=>{
   }
  }
  try{
-  if(!$('angles').hidden)o.max=files[0]
+  if(!$('maxOptions').hidden)o.max=files
   else await readFrames(o,cancel.signal)
   cancel.signal.throwIfAborted()
   worker.postMessage(o,o.frames.map(a=>a.buffer))

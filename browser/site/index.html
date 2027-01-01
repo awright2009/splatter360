@@ -5,16 +5,22 @@
 <main><aside>
 <h2>01 &nbsp; Source</h2>
 <button id="open">Choose local footage</button><input hidden multiple type="file" id="files" accept="video/*,image/*,.360,.mp4,.mov">
-<p id="name">Use a short video, MAX2 .360 file or ordered photo burst.</p>
+<p id="name">Choose consecutive MAX2 chapters, a video or a photo burst.</p>
 <button id="demo">Try sample sequence</button>
 <h2>02 &nbsp; Capture</h2>
-<div class="pair" id="time"><label>Start · s<input type="number" value="0" min="0" step=".1" id="start"></label><label>Duration · s<input type="number" value="0.4" min=".05" max="5" step=".05" id="span"></label></div>
+<div id="maxOptions" hidden>
+<label><input id="rig" type="checkbox" checked> Six-camera rig · 100° per face</label>
+<label><input id="long" type="checkbox"> Stream overlapping windows to PLY</label>
+<div id="streamOptions" hidden><label><input id="whole" type="checkbox"> Continue to end of recording</label>
+<label>Window · s<input id="window" type="number" value="0.2" min="0.05" step="0.05" max="4"></label></div>
+</div>
+<div class="pair" id="time"><label>Start · s<input type="number" value="0" min="0" step=".1" id="start"></label><label>Duration · s<input type="number" value="0.2" min=".05" max="5" step=".05" id="span"></label></div>
 <div class="pair" id="angles" hidden><label>Yaw · °<input type="number" value="90" min="-180" max="180" id="yaw"></label><label>Pitch · °<input type="number" value="0" min="-90" max="90" id="pitch"></label></div>
 <div class="pair"><label>Square FOV · °<input type="number" min="15" max="125" value="65" id="fov"></label><label>Views<select id="n"><option>3</option><option selected>5</option><option>9</option><option>15</option></select></label></div>
 <h2>03 &nbsp; Training</h2>
 <label>Resolution per view<select id="w"><option value="192">192 px · Draft</option><option value="320" selected>320 px · Balanced</option><option value="512">512 px · Detail</option><option value="768">768 px · High</option></select></label>
 <div class="pair"><label>Iterations<input type="number" id="iterations" value="90" min="1" max="5000"></label><label>Seed stride<select id="spacing"><option value="4">4 px</option><option selected value="3">3 px</option><option value="2">2 px</option></select></label></div>
-<label><input id="gpu" type="checkbox"> Try WebGPU for depth</label><button id="run" disabled>Reconstruct</button><button id="stop" hidden>Cancel</button>
+<label><input id="gpu" type="checkbox"> Try WebGPU for depth</label><button id="run" disabled>Reconstruct</button><button id="finish" hidden>Finish after this window</button><button id="stop" hidden>Cancel</button>
 </aside><article>
 <div class="bar"><b>Scene lab</b><small id="backend">CPU / WASM</small></div>
 <section><figure><canvas width="320" height="320" id="input"></canvas><figcaption>First view</figcaption></figure>
@@ -24,6 +30,6 @@
 <div class="bar"><span id="status" role="status">Choose footage or try the sample.</span><a id="save" hidden download="Splatter360.ply">Save PLY ↓</a></div>
 <details open><summary>Getting a good reconstruction</summary>
 <p>Use a steady sideways move past textured objects. Avoid pure rotation, moving subjects and cuts. Start with 0.3–0.6 seconds. For photos choose 3–15 evenly spaced views in filename order. Set the field of view for the center square crop.</p>
-<p>MAX2 uses one perspective sector from both HEVC tracks. Adjust yaw and pitch to point sideways. HEVC requires browser decoder support. The embedded solver uses COLMAP 4.2.1 SIFT matching, LO-RANSAC and EPnP with optical flow. The EPnP count shows how many intermediate poses improved over interpolation. It refines all camera poses and sparse landmarks together. This short-sequence mode uses fixed intrinsics. Scale is relative. Check geometry in PlyView before relying on it.</p></details>
-</article></main><footer>Processing stays on this device. No media uploads. &nbsp; · &nbsp; <a href="COLMAP.txt">COLMAP license</a> · <a href="VLFeat.txt">VLFeat license</a> · <a href="Eigen.txt">Eigen license</a> &nbsp; · &nbsp; <a href="Emscripten.txt">Emscripten license</a></footer>
+<p>MAX2 maps six synchronized faces with shared Ceres poses. Disable the rig to choose one sector. Streaming joins consecutive MAX2 chapters in filename order, writes one local file and needs a browser with a save picker. Consecutive windows share two timestamps. Drift and duplicate splats are possible. Cancel discards pending output. Finish saves completed windows. Adjust yaw and pitch to point sideways. HEVC requires browser decoder support. The embedded solver uses COLMAP 4.2.1 SIFT matching, LO-RANSAC and EPnP with optical flow. The EPnP count shows how many intermediate poses improved over interpolation. It refines all camera poses and sparse landmarks together. This solver uses fixed intrinsics. Scale is relative. Check geometry in PlyView before relying on it.</p></details>
+</article></main><footer>Processing stays on this device. No media uploads. &nbsp; · &nbsp; <a href="Ceres.txt">Ceres license</a> · <a href="COLMAP.txt">COLMAP license</a> · <a href="VLFeat.txt">VLFeat license</a> · <a href="Eigen.txt">Eigen license</a> &nbsp; · &nbsp; <a href="Emscripten.txt">Emscripten license</a></footer>
 <script src="app.js" defer></script></body></html>

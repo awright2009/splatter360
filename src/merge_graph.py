@@ -117,14 +117,33 @@ def transform_views(views, blocks, original, aligned):
     return path, owners
 
 
-def merge(scene, graph, output, bg):
+def auto_graph(scene, ride=None):
+    """Estimate the graph from the current route, without caching stale transforms."""
+    from loop_closure import optimize, read_graph, report
+
+    blocks, views, owners, original, edges = read_graph(ride or scene.parent.parent, scene)
+    try:
+        aligned, selected = optimize(views, owners, original, edges)
+    except ValueError as exc:
+        if str(exc) != "No supported non-neighbor loops":
+            raise
+        print("No verified revisits. Keeping original transforms.")
+        return blocks, original, original
+    report(edges, selected, original, aligned)
+    return blocks, original, aligned
+
+
+def merge(scene, graph, output, bg, ride=None):
     targets = [output, Path(str(output) + ".views"), output.with_suffix(".csv")]
     if output.suffix != ".ply" or bg < 3 or any(p.exists() for p in targets):
         raise ValueError("Choose a new .ply name and a valid background count")
-    with np.load(graph, allow_pickle=False) as archive:
-        blocks, original, aligned = (
-            archive[k] for k in ("blocks", "original", "aligned")
-        )
+    if graph is None:
+        blocks, original, aligned = auto_graph(scene, ride)
+    else:
+        with np.load(graph, allow_pickle=False) as archive:
+            blocks, original, aligned = (
+                archive[k] for k in ("blocks", "original", "aligned")
+            )
     if original.shape != aligned.shape or aligned.shape != (len(blocks), 4, 3):
         raise ValueError("Invalid graph dimensions")
     views = np.loadtxt(str(scene) + ".views")
@@ -211,8 +230,9 @@ def merge(scene, graph, output, bg):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
-    parser.add_argument("graph", type=Path)
+    parser.add_argument("graph", type=Path, nargs="?", help="optional precomputed NPZ")
+    parser.add_argument("--ride", type=Path, help="default: parent of scene directory")
     parser.add_argument("output", type=Path)
     parser.add_argument("--background", type=int, default=8192)
     args = parser.parse_args()
-    merge(args.scene, args.graph, args.output, args.background)
+    merge(args.scene, args.graph, args.output, args.background, args.ride)

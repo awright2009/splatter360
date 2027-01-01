@@ -12,7 +12,8 @@ function headerFor(n){
 }
 onmessage=async({data:o})=>{
  if(o.finish){finish=true;return}
- let file
+ let file,scratch,dir,name
+ const sizes=[]
  try{
   const {w,n,iterations}=o
   const faces=o.rig?6:1
@@ -24,8 +25,15 @@ onmessage=async({data:o})=>{
    file=await o.destination.createWritable()
    await file.write(headerFor(0))
   }
+  if(windows>8){
+   dir=await navigator.storage.getDirectory()
+   name='s360-'+crypto.randomUUID()+'.tmp'
+   postMessage({scratch:name})
+   scratch=await (await dir.getFileHandle(name,{create:true})).createSyncAccessHandle()
+  }
   progress('Loading CPU engine',2)
   m=await Splatter()
+  if(scratch)m._enableLoops()
   for(k=0;k<windows;k++){
    m._resetWindow(faces)
    if(o.max)await fromMax(seq,k,o,m)
@@ -69,7 +77,10 @@ onmessage=async({data:o})=>{
    const data=m.HEAPU8.slice(ptr,ptr+count*68)
    total+=count
    if(total>2147483647)throw Error('Output exceeds the portable PLY vertex limit.')
-   if(file)await file.write(data)
+   if(scratch){
+    if(scratch.write(data)!==data.length)throw Error('Insufficient temporary space for loop closure.')
+    sizes.push(count)
+   }else if(file)await file.write(data)
    else postMessage({file:new Blob([headerFor(total),data]),status:'Reconstruction complete',percent:100})
    if(file){
     postMessage({count:total,heap:m.HEAPU8.byteLength})
@@ -77,11 +88,30 @@ onmessage=async({data:o})=>{
    }
   }
   if(file){
+   const loops=m._loopCount()
+   if(scratch){
+    let offset=0
+    for(let i=0;i<sizes.length;i++){
+     postMessage({status:'Finalizing window '+(i+1)+' / '+sizes.length+' · '+loops+' verified loops',percent:99})
+     for(let left=sizes[i];left>0;left-=65536){
+      const n=Math.min(left,65536),ptr=m._loopBuffer(n)
+      const buffer=m.HEAPU8.subarray(ptr,ptr+n*68)
+      if(!ptr||scratch.read(buffer,{at:offset})!==n*68)throw Error('Incomplete temporary PLY.')
+      if(loops&&!m._correctWindow(i))throw Error('Invalid loop correction.')
+      await file.write(buffer)
+      offset+=n*68
+     }
+    }
+    scratch.close();scratch=null
+    await dir.removeEntry(name);name=null
+   }
    await file.seek(0);await file.write(headerFor(total));await file.close()
    const saved=Math.min(k+1,windows)
-   postMessage({done:true,status:'Saved '+saved+' windows to '+o.destination.name,percent:100,count:total})
+   postMessage({done:true,status:'Saved '+saved+' windows to '+o.destination.name+' · '+loops+' verified loops',percent:100,count:total})
   }
  }catch(e){
+  if(scratch)try{scratch.close()}catch{}
+  if(name)await dir.removeEntry(name).catch(()=>{})
   if(file)await file.abort().catch(()=>{})
   postMessage({error:(windows>1?'Window '+(k+1)+' failed. ':'')+(e.message||String(e))})
  }

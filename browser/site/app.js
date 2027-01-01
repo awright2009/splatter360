@@ -71,6 +71,8 @@ $('files').onchange=e=>{
 function end(){
  if(!job)return
  clearInterval(job.clock);job.worker.terminate();job.cancel.abort()
+ const temp=job.scratch
+ if(temp)navigator.storage.getDirectory().then(dir=>dir.removeEntry(temp)).catch(()=>{})
  job=null
  $('finish').hidden=true;$('stop').hidden=true;$('run').hidden=false
  for(const el of document.querySelectorAll('aside :disabled'))if(el.dataset.lock){el.disabled=false;delete el.dataset.lock}
@@ -169,6 +171,7 @@ $('run').onclick=async()=>{
   if(d.error)return fail(d.error)
   if(d.backend)document.querySelector('#backend').textContent=d.backend
   if(d.rgba)display(d.target,d.rgba,d.w)
+  if(d.scratch)job.scratch=d.scratch
   if(d.status){statusText(d.status);document.querySelector('progress').value=d.percent}
   if(d.sift!=null){
    const metric=d.before>0?' · Robust error '+d.before.toFixed(3)+' → '+d.after.toFixed(3)+' px':''

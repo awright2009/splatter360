@@ -226,6 +226,7 @@ Json reconstruct(const Options &o) {
   if (!o.globalMapper)
     result["ba_global_ratio"] = longRig ? 1.25 : 1.1;
   result["candidate_pairs"] = manifest.at("candidate_pairs");
+  result["revisit_candidate_pairs"] = manifest.value("revisit_candidate_pairs", 0);
   result["bundle_adjustment"] = "CPU Ceres";
   if (!result["unregistered"].empty())
     std::cerr << "Warning: incomplete registration, see report\n";

@@ -2,6 +2,12 @@
 
 When two passes share sparse COLMAP points but their trained blocks were independently fitted to a metric path, the final merge can pull them apart. These offline Python tools correct block similarities and rebuild the route from the original SH3 blocks. They do not change the sparse model or train new Gaussians.
 
+## Automatic operation
+
+New desktop dataset builds search normalized panoramic thumbnails across four headings for earlier scenes at least eight samples apart. Up to two time-separated candidates per frame join the existing temporal and first-frame pairs. COLMAP verifies them before mapping and bundle adjustment. The report's `revisit_candidate_pairs` counts proposed image pairs, not verified closures. Existing staged rigs keep their original matches.
+
+For a segmented ride, run `python src/merge_graph.py ride/scene/route.ply ride/scene/closed.ply`. This computes the block graph automatically from the parent of the scene directory. Use `--ride PATH` for another workspace. A lack of supported loops leaves original transforms intact. Invalid input or excessive corrections stop the merge. The two-step inspection workflow below remains available.
+
 ## Required inputs
 
 Use Python 3.11+ with NumPy and opencv-python. The tools target the multi-block route workspace. A standalone exported PLY lacks the tracks, timestamps and block ownership required here.

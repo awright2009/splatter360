@@ -1,4 +1,4 @@
-const name='splatter360-lab-v4'
+const name='splatter360-lab-v5'
 const files=['./','index.html','mark.svg','style.css','app.js','worker.js','splat.js','splat.wasm','max2.js','depth.js','COLMAP.txt','VLFeat.txt','Ceres.txt','Eigen.txt','Emscripten.txt'].map(f=>new URL(f,self.registration.scope).href)
 self.oninstall=e=>e.waitUntil((async()=>{
  const cache=await caches.open(name)

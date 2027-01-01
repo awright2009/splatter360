@@ -76,6 +76,22 @@ bool Dataset::select(const std::vector<uint8_t> &rgb, int64_t pts) {
     return false;
   }
   skipped = 0;
+  // Contrast-normalized equatorial thumbnail. Store no additional images.
+  std::array<float, 128> signature{};
+  double energy = 0;
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 16; ++x) {
+      float sum = 0;
+      for (int dy = 0; dy < 8; ++dy)
+        for (int dx = 0; dx < 16; ++dx)
+          sum += luma[(y * 8 + dy) * 256 + x * 16 + dx];
+      float v = sum / 128.f - float(mean);
+      energy += v * v;
+      signature[y * 16 + x] = v;
+    }
+  for (auto &v : signature)
+    v /= float(std::max(1., sqrt(energy)));
+  signatures.push_back(signature);
   last = std::move(luma);
   return true;
 }
@@ -132,7 +148,9 @@ void Dataset::finish() {
   }
   save("rig.json", Json::array({Json{{"cameras", cameras}}}));
   std::ofstream pairs(root / "pairs.txt");
-  int count = 0;
+  int count = 0, loopPairs = 0;
+  if (signatures.size() != frames.size())
+    throw Failure(7, "Missing retrieval signatures");
   for (int i = 1; i < int(frames.size()); i++) {
     auto pair = [&](int j, bool loop) {
       for (int a = 0; a < 6; a++)
@@ -150,6 +168,39 @@ void Dataset::finish() {
       pair(j, false);
     if (i > 3)
       pair(0, true);
+    // Retrieve up to two distinct earlier places, including reverse traversals.
+    // COLMAP geometrically verifies these candidates before bundle adjustment.
+    if (i < 9) continue;
+    struct Hit { double score; int frame, turn; };
+    std::vector<Hit> hits;
+    for (int j = 1; j <= i - 8; ++j) {
+      Hit best{.72, -1, 0};
+      for (int turn = 0; turn < 4; ++turn) {
+        double score = 0;
+        for (int p = 0; p < 128; ++p)
+          score += signatures[i][p] *
+                   signatures[j][(p & ~15) + ((p + turn * 4) & 15)];
+        if (score > best.score) best = {score, j, turn};
+      }
+      if (best.frame >= 0) hits.push_back(best);
+    }
+    std::sort(hits.begin(), hits.end(), [](auto a, auto b) {
+      return a.score > b.score;
+    });
+    int first = -1;
+    for (auto h : hits) {
+      if (first >= 0 && abs(first - h.frame) < 6) continue;
+      for (int b = 0; b < 6; ++b) {
+        int a = b < 4 ? (b + h.turn) % 4 : b;
+        pairs << "cam" << a << "/" << frames[h.frame]["prefix"].get<std::string>()
+              << ".png cam" << b << "/" << frames[i]["prefix"].get<std::string>()
+              << ".png\n";
+        ++count;
+        ++loopPairs;
+      }
+      if (first >= 0) break;
+      first = h.frame;
+    }
   }
   pairs.close();
   if (!pairs)
@@ -158,6 +209,7 @@ void Dataset::finish() {
                          {"source", utf8(o.input.filename())},
                          {"frames", frames},
                          {"candidate_pairs", count},
+                         {"revisit_candidate_pairs", loopPairs},
                          {"selection", decisions},
                          {"cameras", cameras},
                          {"nadir_deg", o.nadir},

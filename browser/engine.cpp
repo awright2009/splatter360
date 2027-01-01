@@ -321,6 +321,7 @@ static double worldScale=1;
 static Pose previous[2];
 static bool linked=false;
 static P centerOf(const Pose& p){return -p.R.transpose()*p.t;}
+#include "loops.hpp"
 API void resetWindow(int faces){
   sensors=faces==6?6:1;
   engine.reset(); views.clear(); cloud.clear(); path.clear(); body.clear();
@@ -338,13 +339,15 @@ API int prepare() {
   int n=int(views.size())/sensors;
   if(n<3 || views.size()!=size_t(n*sensors))return -1;
   vector<vector<Pair>> matches(sensors);
+  vector<vector<Feature>> keys(sensors);
   int anchor=-1,total=0,score=0;
   Pose p;
   vector<double> z;
   for(int face=0;face<sensors;++face){
     auto a=pyramid(views[face]),b=pyramid(views[(n-1)*sensors+face]);
     auto& pairs=matches[face];
-    pairs=match(sift(a[0]),sift(b[0]));
+    keys[face]=sift(a[0]);
+    pairs=match(keys[face],sift(b[0]));
     numSift+=pairs.size();
     auto flow=tracks(a,b);
     pairs.insert(pairs.end(),flow.begin(),flow.end());
@@ -387,6 +390,7 @@ API int prepare() {
     worldScale*=ratio;
     if(!worldT.allFinite()||worldScale<1e-8||worldScale>1e8)return -5;
   }
+  if(loopEnabled) remember(keys);
   previous[0]=body[n-2]; previous[1]=body[n-1];linked=true;
   nearZ=std::max(.25,z[z.size()/20]*scale*.65);
   farZ=std::min(80.,z[z.size()*19/20]*scale*1.6);

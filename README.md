@@ -1,4 +1,4 @@
-# Splatter360 0.7.2 • Windows development build
+# Splatter360 0.7.3 • Windows development build
 
 [Offline visual-inertial odometry, usage and results](docs/vio.md)
 
@@ -16,10 +16,10 @@ Use `--background-splats 16384` for an optional [distant color layer](docs/backg
 
 Inspect native MAX2 recordings and render camera-relative diagnostic views locally. Specification v0.4 milestones 1 and 2 and the first milestone 3 perspective reconstruction workflow are implemented for the tested mode. Milestone 4 adds [reference Gaussian training](docs/milestone4.md) and verified binary PLY export with a separately installed trainer.
 
-[Milestone 5](docs/native.md) adds offline native CUDA and OpenMP CPU training, resumable checkpoints and SH3 PLY export. Use a fresh output name on each run. For the packaged Windows build, extract colmap421.zip to colmap421 first.
+[Milestone 5](docs/native.md) adds offline native CUDA and OpenMP CPU training, resumable checkpoints and SH3 PLY export. Use a fresh output name on each run. See [embedded COLMAP](docs/embedded.md) for the packaged build and source instructions.
 
 ~~~powershell
-.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o street.ply --trainer native --device cuda --colmap .\colmap421\bin\colmap.exe --duration 8 --fps 2 --view-size 768
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o street.ply --trainer native --device cuda --duration 8 --fps 2 --view-size 768
 ~~~
 
 Use --device cpu for native CPU training. A configured SPLATTER360_TRAINER selects the external reference unless overridden by --trainer native. A staged --from-rig run defaults to native. Building requires C++ OpenMP support and the Windows programs require the Visual C++ x64 runtime with VCOMP140.
@@ -29,13 +29,13 @@ Use --device cpu for native CPU training. A configured SPLATTER360_TRAINER selec
 See [the 60-second comparison](docs/minute.md) for matched reference results. Use a fresh output path. On the tested street recording this command samples 120 timestamps.
 
 ~~~powershell
-.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o minute.ply --colmap .\colmap421\bin\colmap.exe --trainer native --duration 60 --fixed --fps 2 --device cuda --view-size 768 --iterations 9000 --max-gaussians 200000 --cache-mib 2048
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o minute.ply --trainer native --duration 60 --fixed --fps 2 --device cuda --view-size 768 --iterations 9000 --max-gaussians 200000 --cache-mib 2048
 ~~~
 
 For long routes, try [global mapping](docs/five-minute.md) if the default incremental mapper splits the scene. Review the path diagnostics before trusting a continuous trajectory. A 4,096 MiB target cache fits all 3,150 training images in this example.
 
 ~~~powershell
-.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o five.ply --colmap .\colmap421\bin\colmap.exe --mapper global --trainer native --duration 300 --fixed --fps 2 --device cuda --view-size 512 --sfm-size 512 --iterations 9000 --max-gaussians 200000 --cache-mib 4096 --threads 12
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 -o five.ply --mapper global --trainer native --duration 300 --fixed --fps 2 --device cuda --view-size 512 --sfm-size 512 --iterations 9000 --max-gaussians 200000 --cache-mib 4096 --threads 12
 ~~~
 
 [Optional SAM 3 masking](docs/sam3.md) excludes prompted objects per frame using local weights before mapping and training.
@@ -67,12 +67,10 @@ Override any individual setting. At 512 pixels, six views plus panorama use 6 Mi
 
 ## Sparse reconstruction
 
-In the Windows bundle, extract the included COLMAP archive once. Keep its bin and plugins folders together. The executable is optional for inspection, previews and dataset-only export.
+The Windows bundle links COLMAP 4.2.1 directly. Keep the DLLs beside splatter360.exe. With -o the embedded backend is automatic unless SPLATTER360_COLMAP or --colmap selects an override. Use --colmap embedded to force it.
 
 ~~~powershell
-if ((Get-FileHash colmap421.zip).Hash -ne (Get-Content dependencies.lock.json -Raw | ConvertFrom-Json).colmap.sha256) { throw 'COLMAP checksum mismatch' }
-Expand-Archive colmap421.zip -DestinationPath colmap421
-.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 --dataset-dir street --colmap .\colmap421\bin\colmap.exe --device cuda --duration 8 --fps 2 --view-size 768
+.\bin\splatter360.exe -i G:\100GOPRO\GS010019.360 --dataset-dir street --colmap embedded --device cuda --duration 8 --fps 2 --view-size 768
 ~~~
 
 Use a new empty destination for every run. Choose --device cpu for software decode and CPU SIFT. Omit --colmap for dataset preparation alone. Explicit --duration and six views are required for datasets. --quality high needs an explicit --views 6. --sfm-size limits the feature extraction resolution to at most the view size. --adaptive is on by default. --no-adaptive selects fixed sampling. --nadir 36 and --seam 2 set mask half-angles in degrees. --ba ceres and --sfm perspective are the current validated choices. Only pass a trusted executable to --colmap.

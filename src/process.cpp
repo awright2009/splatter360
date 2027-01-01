@@ -97,6 +97,7 @@ double runProcess(const Options &o, const fs::path &executable,
   return ms(begin);
 }
 double backend(const Options &o, std::string label, std::string command) {
+  if (o.embeddedColmap) command = "--s360-sfm " + command;
   return runProcess(o, o.colmap, label, command, 5);
 }
 } // namespace s360

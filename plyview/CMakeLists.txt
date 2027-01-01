@@ -49,3 +49,4 @@ if(BUILD_TESTING)
  target_compile_definitions(test_plyview PRIVATE NOMINMAX)
  add_test(NAME loader_and_camera COMMAND test_plyview)
 endif()
+

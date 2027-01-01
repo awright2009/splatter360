@@ -294,6 +294,9 @@ static Options parse(const std::vector<std::string> &args) {
     if (!o.fromRig && o.colmap.empty())
       if (auto p = std::getenv("SPLATTER360_COLMAP"))
         o.colmap = fs::u8path(p);
+#ifdef S360_EMBED_COLMAP
+    if (!o.fromRig && o.colmap.empty()) o.colmap = "embedded";
+#endif
     o.native = o.trainer.empty() || o.trainer == "native";
     if (o.fromRig && (!o.native || !o.colmap.empty()))
       throw Failure(2, "--from-rig uses native training");
@@ -310,7 +313,7 @@ static Options parse(const std::vector<std::string> &args) {
             .lexically_relative(fs::weakly_canonical(fs::absolute(o.preview)));
     if (!rel.empty() && *rel.begin() != "..")
       throw Failure(2, "Keep output outside the work directory");
-    checkTrainer(o);
+
   } else if (!o.trainer.empty())
     throw Failure(2, "--trainer requires -o");
   if (!o.resume.empty() && !o.fromRig)
@@ -391,6 +394,15 @@ static Options parse(const std::vector<std::string> &args) {
     throw Failure(2, "SAM 3 options require --sam3 MODEL_DIR");
   if (o.coneRadius && (!o.dataset || o.fromRig))
     throw Failure(2, "--exclude-cone requires a new six-view dataset");
+  if (o.colmap == "embedded") {
+#ifdef S360_EMBED_COLMAP
+    o.embeddedColmap = true;
+    o.colmap = currentExecutable();
+#else
+    throw Failure(5, "This build lacks embedded COLMAP");
+#endif
+  }
+  if (!o.output.empty()) checkTrainer(o);
   if (o.globalMapper && o.colmap.empty())
     throw Failure(2, "Global mapping requires --colmap");
   if (!o.colmap.empty() && (!o.dataset || !fs::is_regular_file(o.colmap)))
@@ -434,13 +446,19 @@ static Json maskObjects(const Options &o) {
 
 int run(const std::vector<std::string> &a) {
   try {
+#ifdef S360_EMBED_COLMAP
+    if (a.size() >= 2 && a[1] == "--s360-sfm") return runEmbedded(a);
+#endif
     if (a.size() == 2 && a[1] == "--version") {
-      std::cout << "Splatter360 0.7.2 FFmpeg " << av_version_info() << '\n';
+#ifdef S360_EMBED_COLMAP
+      std::cout << "Embedded COLMAP 4.2.1 / ";
+#endif
+      std::cout << "Splatter360 0.7.3 FFmpeg " << av_version_info() << '\n';
       return 0;
     }
     if (a.size() == 2 && a[1] == "--help") {
       std::cout
-          << "splatter360 -i path (-o scene.ply (--colmap EXE | --from-rig) "
+          << "splatter360 -i path (-o scene.ply [--colmap embedded|EXE | --from-rig] "
              "[--trainer native|EXE] [--resume FILE] [--stop-after N] "
              "[--geometry] [--depth-loss WEIGHT] [--enhanced] [--ssim] "
              "[--exposure] [--paper-schedule] [--motion] [--gyro-align | "
@@ -455,7 +473,7 @@ int run(const std::vector<std::string> &a) {
              "[--max-gaussians N] | --inspect "
              "| --dataset-dir "
              "DIR "
-             "--duration SEC [--colmap EXE] [--adaptive|--no-adaptive] "
+             "--duration SEC [--colmap embedded|EXE] [--adaptive|--no-adaptive] "
              "[--mapper incremental|global] [--sfm-size N] [--sfm perspective] "
              "[--ba ceres] [--nadir DEG] "
              "[--sam3 MODEL_DIR --sam3-python EXE [--sam3-prompt TEXT] "
@@ -623,3 +641,4 @@ int main(int n, char **a) {
   return s360::run(std::vector<std::string>(a, a + n));
 }
 #endif
+

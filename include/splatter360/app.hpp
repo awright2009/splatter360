@@ -16,6 +16,10 @@ extern "C" {
 }
 namespace s360 {
 namespace fs = std::filesystem;
+#ifdef S360_EMBED_COLMAP
+fs::path currentExecutable();
+int runEmbedded(std::vector<std::string> args);
+#endif
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 inline std::atomic_bool cancelled = false;
@@ -46,6 +50,7 @@ struct Options {
   bool dataset = false, fixed = false;
   double nadir = 36, seam = 2;
   double coneYaw = 0, conePitch = 0, coneRadius = 0;
+  bool embeddedColmap = false;
   fs::path colmap, trainer, resume, samModel, samPython;
   std::vector<std::string> samPrompts;
   double samThreshold = .5;
@@ -91,3 +96,4 @@ Json exportTrack(const Options &, bool gps);
 Json preview(AVFormatContext &, const Options &, std::vector<int>);
 Json hardware(Options &);
 } // namespace s360
+

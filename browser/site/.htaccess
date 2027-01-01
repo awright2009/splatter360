@@ -1,0 +1,4 @@
+Options -Indexes
+AddType application/wasm .wasm
+Header always set Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+Header always set Referrer-Policy "no-referrer"

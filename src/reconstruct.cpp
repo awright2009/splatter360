@@ -221,6 +221,7 @@ Json reconstruct(const Options &o) {
   run("cloud", "model_converter --input_path sparse/0 --output_path "
                "sparse-points.ply --output_type PLY");
   result["timings_ms"] = times;
+  result["backend"] = o.embeddedColmap ? "embedded COLMAP 4.2.1" : "external COLMAP";
   result["mapper"] = o.globalMapper ? "global" : "incremental";
   if (!o.globalMapper)
     result["ba_global_ratio"] = longRig ? 1.25 : 1.1;

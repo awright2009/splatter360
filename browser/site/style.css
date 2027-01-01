@@ -1,0 +1,19 @@
+*{box-sizing:border-box}[hidden]{display:none!important}
+:root{color-scheme:dark;--edge:#2c354a;--mint:#8de7ce;--soft:#a9b8d0;background:#090e18;color:#edf3ff;font:15px system-ui}
+body{width:min(1330px,94%);margin:auto}
+header,.bar,section,#stats,main,.pair{display:flex;align-items:center;gap:14px}
+header{padding:20px 0}h1{font-size:24px;letter-spacing:-1px;margin:0}h1 span{color:#9abaff}
+small,h2,figcaption{font:600 12px monospace;letter-spacing:1px;color:#a1bafe}
+em{margin-left:auto;color:var(--mint);font:13px system-ui}
+main{align-items:stretch}aside,article{background:#111a2a;border:1px solid var(--edge);border-radius:16px;padding:22px}
+aside{width:306px}article{flex:1;min-width:0}h2{margin:22px 0 12px;text-transform:uppercase}h2:first-child{margin-top:0}
+button,input,select,#save{display:block;width:100%;border:1px solid #35435a;border-radius:8px;padding:11px;background:#1b283e;font:600 15px system-ui;color:inherit;cursor:pointer}
+input,select{margin:5px 0 10px;font-size:16px}
+label,p,footer,#stats{font-size:13px;color:var(--soft);line-height:1.55;overflow-wrap:anywhere}
+label,figure,#stats div{flex:1;min-width:0}button:hover{border-color:#98b4fe}button:disabled{opacity:.45}
+#run,#save{background:var(--mint);color:#072020}#save{width:auto;white-space:nowrap;text-decoration:none}#run{margin-top:10px}#demo{font-size:13px;background:none}
+.bar{justify-content:space-between}figure{margin:18px 0;position:relative}canvas{display:block;width:100%;background:radial-gradient(ellipse,#233553,#0a101b 75%);border-radius:10px}figcaption{position:absolute;bottom:8px;left:8px;padding:6px 9px;background:#090d19cf;border-radius:6px;color:white}
+strong{display:block;color:white;font-size:22px;font-weight:500}progress{width:100%;height:10px;accent-color:var(--mint);margin:18px 0}
+details{margin-top:22px;border-top:1px solid var(--edge);padding-top:15px}summary{cursor:pointer}footer{padding:15px 0;text-align:center}a{color:var(--mint)}
+@media(max-width:800px){main{display:block}aside,article{width:100%;padding:14px;margin-bottom:12px}header{gap:6px}header small{display:none}em{font-size:11px;text-align:right}#stats{gap:6px;font-size:11px}strong{font-size:17px}figcaption{font-size:10px;letter-spacing:0}section{gap:6px}}
+input[type=checkbox]{display:inline-block;width:auto;vertical-align:middle;margin:8px 4px;accent-color:var(--mint)}

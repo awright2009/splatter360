@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <random>
 #include "colmap/geometry.hpp"
+#include "colmap/robust.hpp"
 using namespace s360::gs;
 using namespace Eigen;
 using M = Matrix3d;
@@ -147,28 +148,26 @@ static vector<Pair> tracks(const Pyramid &a, const Pyramid &b) {
     }
   return matches;
 }
-static M fit(const vector<Pair> &m, const vector<int> &ids) {
-  vector<P> a, b;
-  for (int i : ids) {
-    a.push_back(m[i].a);
-    b.push_back(m[i].b);
+// Calibrated endpoint estimator for COLMAP's local-optimization RANSAC.
+struct EndpointEstimator {
+  using X_t = P;
+  using Y_t = P;
+  using M_t = M;
+  static constexpr int kMinNumSamples = 8;
+  void Estimate(const vector<P> &a, const vector<P> &b, vector<M> *models) {
+    colmap::EstimateEightPoint(a,b,models);
+    for (auto &E : *models) {
+      JacobiSVD<M> svd(E, ComputeFullU | ComputeFullV);
+      E = svd.matrixU().leftCols<2>() * svd.matrixV().leftCols<2>().transpose();
+    }
   }
-  vector<M> models;
-  colmap::EstimateEightPoint(a, b, &models);
-  // Score the calibrated pose constraint, including equal nonzero singular
-  // values.
-  JacobiSVD<M> svd(models.at(0), ComputeFullU | ComputeFullV);
-  return svd.matrixU().leftCols<2>() * svd.matrixV().leftCols<2>().transpose();
-}
-static vector<int> consensus(const vector<Pair> &m, M E) {
-  vector<int> ids;
-  for (int i = 0; i < (int)m.size(); i++) {
-    auto &p = m[i];
-    if (colmap::ComputeSquaredSampsonError(p.a, p.b, E) * f * f < 1.44)
-      ids.push_back(i);
+  void Residuals(const vector<P> &a, const vector<P> &b, const M &E,
+                 vector<double> *errors) {
+    errors->resize(a.size());
+    for (size_t i=0; i<a.size(); ++i)
+      (*errors)[i] = colmap::ComputeSquaredSampsonError(a[i],b[i],E)*f*f;
   }
-  return ids;
-}
+};
 static double depth(P a, P b, M R, P t) {
   P u = (R * a).cross(b);
   if (u.norm() < 1.5 / f)
@@ -188,33 +187,24 @@ static bool solvePose(const vector<Pair> &m, Pose &best,
   tracked = m.size();
   if (tracked < 24)
     return false;
-  std::mt19937 rng(778);
-  M winner;
-  vector<int> ids;
-  for (int k = 0; k < 700; k++) {
-    vector<int> sample;
-    while (sample.size() < 8) {
-      int i = rng() % m.size();
-      if (std::find(sample.begin(), sample.end(), i) == sample.end())
-        sample.push_back(i);
-    }
-    M trial = fit(m, sample);
-    auto ok = consensus(m, trial);
-    if (ok.size() > ids.size()) {
-      ids.swap(ok);
-      winner = trial;
-    }
-    if (k > 60 && ids.size() > .88 * m.size())
-      break;
+  colmap::RANSACOptions options;
+  options.max_error = 1.2;
+  options.min_num_trials = 64;
+  options.max_num_trials = 700;
+  options.random_seed = 778;
+  vector<P> a,b;
+  for (auto &pair : m) {
+    a.push_back(pair.a);
+    b.push_back(pair.b);
   }
-  if (ids.size() < std::max<size_t>(22, m.size() / 3))
+  colmap::LORANSAC<EndpointEstimator, EndpointEstimator> solver(options);
+  auto report = solver.Estimate(a,b);
+  if (!report.success || report.support.num_inliers < std::max<size_t>(22,m.size()/3))
     return false;
-  M E = fit(m, ids);
-  auto better = consensus(m, E);
-  if (better.size() >= ids.size())
-    ids = better;
-  else
-    E = winner;
+  vector<int> ids;
+  for (size_t i=0; i<m.size(); ++i)
+    if (report.inlier_mask[i]) ids.push_back(i);
+  const auto &E = report.model;
   M R1, R2;
   P direction;
   colmap::DecomposeEssentialMatrix(E, &R1, &R2, &direction);

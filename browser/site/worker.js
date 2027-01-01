@@ -23,7 +23,7 @@ onmessage=async({data:o})=>{
   }
   progress('Matching SIFT features and refining poses',23)
   let count=m._prepare()
-  postMessage({sift:m._siftMatches(),points:m._landmarks(),before:m._initialError(),after:m._finalError(),tracks:m._countTracks(),inliers:m._countInliers(),count:0})
+  postMessage({epnp:m._registeredPoses(),sift:m._siftMatches(),points:m._landmarks(),before:m._initialError(),after:m._finalError(),tracks:m._countTracks(),inliers:m._countInliers(),count:0})
   if(count===-4)throw Error('Multi-view refinement rejected this sequence. Try a shorter interval or a better textured scene.')
   if(count>0){
    progress('Estimating depth',28)

@@ -143,7 +143,7 @@ $('run').onclick=async()=>{
   if(d.status){statusText(d.status);document.querySelector('progress').value=d.percent}
   if(d.sift!=null){
    const metric=d.before>0?' · Robust error '+d.before.toFixed(3)+' → '+d.after.toFixed(3)+' px':''
-   $('quality').textContent='COLMAP geometry · '+d.sift+' SIFT matches · '+d.points+' landmarks'+metric
+   $('quality').textContent='COLMAP geometry · '+d.sift+' SIFT matches · '+d.points+' landmarks'+metric+' · '+d.epnp+' EPnP pose'+(d.epnp===1?'':'s')
   }
   if(d.count!=null)for(const k of ['count','tracks','inliers'])$(k).textContent=d[k].toLocaleString()
   if(d.file){
@@ -161,6 +161,3 @@ $('run').onclick=async()=>{
 }
 window.addEventListener('pagehide',end)
 select([])
-
-
-

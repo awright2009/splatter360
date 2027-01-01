@@ -2,6 +2,8 @@
  * refinement. */
 #include "colmap/geometry.hpp"
 #include "colmap/VLFeat/sift.h"
+#include "colmap/matching.hpp"
+#include "colmap/epnp.hpp"
 #include <array>
 struct Feature {
   Q xy;
@@ -33,43 +35,27 @@ static vector<Feature> sift(const Image &im) {
       if (sum <= 0)
         continue;
       for (auto &v : key.desc)
-        v = std::sqrt(v / sum);
+        v = std::min(255., std::round(512.f * std::sqrt(v / sum)));
       keys.push_back(key);
     }
   }
   return keys;
 }
 static vector<Pair> match(const vector<Feature> &a, const vector<Feature> &b) {
-  vector<int> reverse(b.size(), -1), forward(a.size(), -1);
-  vector<float> best(b.size(), 2);
-  for (int i = 0; i < int(a.size()); i++) {
-    float first = 2, second = 2;
-    for (int j = 0; j < int(b.size()); j++) {
-      using D128 = Eigen::Matrix<float, 128, 1>;
-      float dist = (Map<const D128>(a[i].desc.data()) -
-                    Map<const D128>(b[j].desc.data()))
-                       .squaredNorm();
-      if (dist < best[j]) {
-        best[j] = dist;
-        reverse[j] = i;
-      }
-      if (dist < first) {
-        second = first;
-        first = dist;
-        forward[i] = j;
-      } else
-        second = std::min(second, dist);
-    }
-    if (first >= second * .64f || first > .55f)
-      forward[i] = -1;
-  }
+  // VLFeat applies the same bin permutation to both descriptor sets.
+  // The 900-keypoint cap bounds the matrix to 3.24 MB per direction.
+  colmap::DotMatrix dots(a.size(), b.size());
+  using D128 = Eigen::Matrix<float, 128, 1>;
+  for (size_t i = 0; i < a.size(); ++i)
+    for (size_t j = 0; j < b.size(); ++j)
+      dots(i,j) = Map<const D128>(a[i].desc.data()).dot(
+          Map<const D128>(b[j].desc.data()));
+  colmap::FeatureMatches pairs;
+  colmap::FindBestMatchesBruteForce(dots, .8f, .7f, true, &pairs);
   vector<Pair> result;
-  for (int i = 0; i < int(a.size()); i++) {
-    int j = forward[i];
-    if (j >= 0 && reverse[j] == i)
-      result.push_back(
-          {ray(a[i].xy.x(), a[i].xy.y()), ray(b[j].xy.x(), b[j].xy.y())});
-  }
+  for (auto [i,j] : pairs)
+    result.push_back({ray(a[i].xy.x(), a[i].xy.y()),
+                      ray(b[j].xy.x(), b[j].xy.y())});
   return result;
 }
 struct Observation {
@@ -197,6 +183,50 @@ static bool adjust(vector<Landmark> &points, vector<Pose> &poses) {
   afterBA = std::sqrt(err / n);
   return std::isfinite(afterBA) && afterBA < 1.8;
 }
+static int registered;
+API int registeredPoses() { return registered; }
+
+// Estimate a pose from endpoint landmarks independently of the interpolated
+// path. Require consensus and a lower truncated cost than the motion prior.
+static bool registerView(int view, const vector<Landmark> &tracks, Pose &prior) {
+  vector<colmap::Point2DWithRay> xy;
+  vector<P> xyz;
+  for (const auto &l : tracks)
+    for (const auto &o : l.obs)
+      if (o.view == view) {
+        xy.push_back({o.xy, ray(o.xy.x(),o.xy.y()).normalized()});
+        xyz.push_back(l.point);
+      }
+  if (xy.size() < 12) return false;
+  colmap::EPNPEstimator solver([](const P &p) -> std::optional<Q> {
+    if (!p.allFinite() || p.z() <= .05) return std::nullopt;
+    return pixel(p);
+  });
+  colmap::RANSACOptions options;
+  options.min_num_trials = 16;
+  options.max_num_trials = 64;
+  options.max_error = 2.;
+  options.random_seed = 742 + view;
+  colmap::LORANSAC<colmap::EPNPEstimator,colmap::EPNPEstimator> robust(
+      options, solver, solver);
+  const auto report = robust.Estimate(xy, xyz);
+  if (!report.success || report.support.num_inliers < 12 ||
+      report.support.num_inliers*2 < xy.size()) return false;
+  const auto &T = report.model;
+  if (!T.allFinite() || std::abs(T.leftCols<3>().determinant()-1) > 1e-5)
+    return false;
+  auto score = [&](const Matrix3x4d &candidate) {
+    vector<double> errors;
+    solver.Residuals(xy,xyz,candidate,&errors);
+    double cost = 0;
+    for (double e : errors) cost += std::min(e,4.);
+    return cost;
+  };
+  if (!(score(T) < score(transform(prior)))) return false;
+  prior = {T.leftCols<3>(), T.col(3)};
+  return true;
+}
+
 // Build observations for every intermediate view, triangulate using COLMAP
 // and reject reconstructions with too few supporting tracks in any camera.
 static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
@@ -230,6 +260,14 @@ static bool refine(const vector<Pair> &matches, vector<Pose> &poses) {
     }
     if (l.obs.size() < 3)
       continue;
+    points.push_back(std::move(l));
+  }
+  registered = 0;
+  for (int j=1; j<last; ++j)
+    registered += registerView(j, points, poses[j]);
+  auto candidates = std::move(points);
+  points.clear();
+  for (auto &l : candidates) {
     vector<Matrix3x4d> cams;
     vector<Q> xy;
     for (auto &o : l.obs) {

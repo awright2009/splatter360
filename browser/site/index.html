@@ -24,9 +24,6 @@
 <div class="bar"><span id="status" role="status">Choose footage or try the sample.</span><a id="save" hidden download="Splatter360.ply">Save PLY ↓</a></div>
 <details open><summary>Getting a good reconstruction</summary>
 <p>Use a steady sideways move past textured objects. Avoid pure rotation, moving subjects and cuts. Start with 0.3–0.6 seconds. For photos choose 3–15 evenly spaced views in filename order. Set the field of view for the center square crop.</p>
-<p>MAX2 uses one perspective sector from both HEVC tracks. Adjust yaw and pitch to point sideways. HEVC requires browser decoder support. The embedded solver uses COLMAP geometry, SIFT and optical flow. It refines all camera poses and sparse landmarks together. This short-sequence mode uses fixed intrinsics. Scale is relative. Check geometry in PlyView before relying on it.</p></details>
+<p>MAX2 uses one perspective sector from both HEVC tracks. Adjust yaw and pitch to point sideways. HEVC requires browser decoder support. The embedded solver uses COLMAP 4.2.1 SIFT matching, LO-RANSAC and EPnP with optical flow. The EPnP count shows how many intermediate poses improved over interpolation. It refines all camera poses and sparse landmarks together. This short-sequence mode uses fixed intrinsics. Scale is relative. Check geometry in PlyView before relying on it.</p></details>
 </article></main><footer>Processing stays on this device. No media uploads. &nbsp; · &nbsp; <a href="COLMAP.txt">COLMAP license</a> · <a href="VLFeat.txt">VLFeat license</a> · <a href="Eigen.txt">Eigen license</a> &nbsp; · &nbsp; <a href="Emscripten.txt">Emscripten license</a></footer>
 <script src="app.js" defer></script></body></html>
-
-
-

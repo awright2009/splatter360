@@ -15,8 +15,9 @@ for %%f in (sift generic random host imopv mathop) do (
 )
 call em++.bat %CPP% -I"%EIGEN_DIR%" -c ../third_party/colmap/geometry.cpp -o %OBJ%/geometry.o
 if errorlevel 1 exit /b 1
+call em++.bat %CPP% -I"%EIGEN_DIR%" -c ../third_party/colmap/epnp.cpp -o %OBJ%/epnp.o
+if errorlevel 1 exit /b 1
 call em++.bat %CPP% -c ../src/cpu_train.cpp -o %OBJ%/cpu.o
 if errorlevel 1 exit /b 1
 :link
-call em++.bat %CPP% -I"%EIGEN_DIR%" engine.cpp %OBJ%/geometry.o %OBJ%/cpu.o %OBJ%/sift.o %OBJ%/generic.o %OBJ%/random.o %OBJ%/host.o %OBJ%/imopv.o %OBJ%/mathop.o -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sMODULARIZE=1 -sEXPORT_NAME=Splatter -sENVIRONMENT=worker -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32 -o site/splat.js
-
+call em++.bat %CPP% -I"%EIGEN_DIR%" engine.cpp %OBJ%/epnp.o %OBJ%/geometry.o %OBJ%/cpu.o %OBJ%/sift.o %OBJ%/generic.o %OBJ%/random.o %OBJ%/host.o %OBJ%/imopv.o %OBJ%/mathop.o -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sMODULARIZE=1 -sEXPORT_NAME=Splatter -sENVIRONMENT=worker -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32 -o site/splat.js

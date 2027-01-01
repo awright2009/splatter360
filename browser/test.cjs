@@ -48,6 +48,8 @@ const path=require('node:path')
     continue
    }
    assert(await p.isVisible('#save'))
+   assert.match(info,/\d+ EPnP poses?\b/)
+   if(mode==='sample'||mode==='accelerated')assert.match(info,/\b[1-9]\d* EPnP poses?\b/)
    const [,sift,points,before,after]=info.match(/(\d+) SIFT matches · (\d+) landmarks · Robust error ([\d.]+) → ([\d.]+)/)
    assert(+sift>0&&+points>=16&&+after<=+before&&+after<1.8)
    const [download]=await Promise.all([p.waitForEvent('download'),p.click('#save')])
